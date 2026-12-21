@@ -1,0 +1,17 @@
+rule: SnowPerf_AG04
+
+test_fail_get:
+  fail_str: |
+    select get(array_agg(x) within group (order by y), 0) as a from t
+
+test_fail_cast:
+  fail_str: |
+    select array_agg(x) within group (order by y desc)[0]::varchar as a from t
+
+test_pass_unsorted:
+  pass_str: |
+    select array_agg(x)[0] as a from t
+
+test_pass_second_element:
+  pass_str: |
+    select array_agg(x) within group (order by y)[1] as a from t

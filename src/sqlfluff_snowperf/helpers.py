@@ -1,0 +1,329 @@
+"""Small helpers for reading and rewriting SQLFluff parse trees."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from typing import NamedTuple
+
+from sqlfluff.core.parser import BaseSegment, Lexer
+from sqlfluff.core.rules import LintFix, RuleContext
+
+FLIP = {">": "<", "<": ">", ">=": "<=", "<=": ">=", "=": "=", "!=": "!=", "<>": "<>"}
+_BOOLEAN = {"AND", "OR"}
+
+
+def code(segment: BaseSegment) -> list[BaseSegment]:
+    """Direct children, without whitespace, comments or indents."""
+    return [s for s in segment.segments if s.is_code]
+
+
+def text(segments: Iterable[BaseSegment]) -> str:
+    """Normalised text of some segments, for comparing expressions."""
+    return " ".join(
+        r.raw_upper if not r.raw.startswith(("'", '"')) else r.raw
+        for s in segments
+        for r in s.raw_segments
+        if r.is_code
+    )
+
+
+def func_name(segment: BaseSegment | None) -> str:
+    """Upper case function name, or an empty string if this is not a function."""
+    if segment is None or not segment.is_type("function"):
+        return ""
+    name = segment.get_child("function_name")
+    return name.raw_upper.strip() if name else ""
+
+
+def bare_func_name(segment: BaseSegment) -> str:
+    """Like `func_name`, but also covers calls without brackets."""
+    return func_name(segment) or (segment.raw_upper if segment.is_raw() else "")
+
+
+def func_brackets(function: BaseSegment) -> BaseSegment | None:
+    """The bracketed argument list of a function."""
+    contents = function.get_child("function_contents")
+    return contents.get_child("bracketed") if contents else None
+
+
+class Args(NamedTuple):
+    """Arguments of a function call."""
+
+    distinct: BaseSegment | None
+    args: list[list[BaseSegment]]
+
+
+def func_args(function: BaseSegment) -> Args:
+    """Split a function's arguments on commas."""
+    distinct = None
+    args: list[list[BaseSegment]] = [[]]
+    bracketed = func_brackets(function)
+    for seg in code(bracketed)[1:-1] if bracketed else []:
+        if seg.is_type("comma"):
+            args.append([])
+        elif seg.is_type("keyword") and seg.raw_upper == "DISTINCT":
+            distinct = seg
+        else:
+            args[-1].append(seg)
+    return Args(distinct, args if args != [[]] else [])
+
+
+def unwrap(segments: Sequence[BaseSegment]) -> list[BaseSegment]:
+    """Strip single-child expressions and redundant brackets."""
+    segs = list(segments)
+    while len(segs) == 1:
+        inner = code(segs[0])
+        if segs[0].is_type("expression"):
+            segs = inner
+        elif segs[0].is_type("bracketed") and len(inner) == 3:
+            if not inner[1].is_type("expression"):
+                break
+            segs = [inner[1]]
+        else:
+            break
+    return segs
+
+
+def split_boolean(
+    segments: Sequence[BaseSegment], word: str
+) -> list[list[BaseSegment]]:
+    """Split a flat list of operands on AND or OR.
+
+    Splitting on AND leaves a list containing a top level OR whole, because
+    OR binds less tightly. The AND of a BETWEEN is not a split point.
+    """
+    segs = unwrap(segments)
+    has_or = any(_is_word(s, "OR") for s in segs)
+    if word == "AND" and has_or:
+        return [segs]
+    parts: list[list[BaseSegment]] = [[]]
+    in_between = False
+    for seg in segs:
+        if _is_word(seg, "BETWEEN"):
+            in_between = True
+        elif _is_word(seg, "AND") and in_between:
+            in_between = False
+        elif _is_word(seg, word):
+            parts.append([])
+            continue
+        parts[-1].append(seg)
+    return [p for p in parts if p]
+
+
+def _is_word(seg: BaseSegment, word: str) -> bool:
+    return seg.is_type("keyword", "binary_operator") and seg.raw_upper == word
+
+
+def columns(segments: Iterable[BaseSegment]) -> list[BaseSegment]:
+    """Column references in some segments, ignoring any inside subqueries."""
+    found: list[BaseSegment] = []
+    for seg in segments:
+        found += seg.recursive_crawl(
+            "column_reference", no_recursive_seg_type="select_statement"
+        )
+    return found
+
+
+def is_bare_column(segments: Sequence[BaseSegment]) -> bool:
+    """Is this exactly one column reference?"""
+    segs = unwrap(segments)
+    return len(segs) == 1 and segs[0].is_type("column_reference")
+
+
+def is_literal(segments: Sequence[BaseSegment]) -> bool:
+    """Is this exactly one literal?"""
+    segs = unwrap(segments)
+    return len(segs) == 1 and segs[0].is_type("literal")
+
+
+def string_value(segments: Sequence[BaseSegment]) -> str | None:
+    """Contents of a plain single-quoted string literal."""
+    segs = unwrap(segments)
+    if len(segs) != 1:
+        return None
+    raw = segs[0].raw
+    if len(raw) < 2 or raw[0] != "'" or raw[-1] != "'":
+        return None
+    inner = raw[1:-1]
+    return None if "'" in inner or "\\" in inner else inner
+
+
+class Comparison(NamedTuple):
+    """`left op right`, as found in a flat operand list."""
+
+    left: list[BaseSegment]
+    op: str
+    op_segment: BaseSegment
+    right: list[BaseSegment]
+
+
+def comparison(segments: Sequence[BaseSegment]) -> Comparison | None:
+    """Read a single comparison. None if there is not exactly one."""
+    segs = unwrap(segments)
+    at = [i for i, s in enumerate(segs) if s.is_type("comparison_operator")]
+    if len(at) != 1 or at[0] == 0 or at[0] == len(segs) - 1:
+        return None
+    i = at[0]
+    if any(s.is_type("keyword") for s in segs):
+        return None
+    op = "".join(segs[i].raw.split())
+    return Comparison(segs[:i], op, segs[i], segs[i + 1 :])
+
+
+class Compared(NamedTuple):
+    """An operand compared with a literal, with the operand put on the left."""
+
+    op: str
+    op_segment: BaseSegment
+    literal: BaseSegment
+
+
+def compared_with_literal(parent: BaseSegment, operand: BaseSegment) -> Compared | None:
+    """Find `operand op literal` or `literal op operand` among siblings.
+
+    Returns None if either side is part of a longer arithmetic expression.
+    """
+    segs = code(parent)
+    i = next((n for n, s in enumerate(segs) if s is operand), None)
+    if i is None:
+        return None
+    for step in (1, -1):
+        if not (0 <= i + 2 * step < len(segs)):
+            continue
+        op_seg, literal = segs[i + step], segs[i + 2 * step]
+        if not op_seg.is_type("comparison_operator") or not literal.is_type("literal"):
+            continue
+        outer = [i - step, i + 3 * step]
+        if any(
+            0 <= n < len(segs)
+            and segs[n].is_type("binary_operator")
+            and segs[n].raw_upper not in _BOOLEAN
+            for n in outer
+        ):
+            continue
+        op = "".join(op_seg.raw.split())
+        if step == -1:
+            op = FLIP.get(op, op)
+        return Compared(op, op_seg, literal)
+    return None
+
+
+ZERO_TESTS = {
+    (">", "0"): True,
+    (">=", "1"): True,
+    ("!=", "0"): True,
+    ("<>", "0"): True,
+    ("=", "0"): False,
+    ("<", "1"): False,
+    ("<=", "0"): False,
+}
+
+
+def has_limit(select: BaseSegment) -> bool:
+    """Does a query keep only some of its rows?"""
+    if any(
+        s.is_type("limit_clause", "fetch_clause", "offset_clause") for s in code(select)
+    ):
+        return True
+    clause = select.get_child("select_clause")
+    modifier = clause.get_child("select_clause_modifier") if clause else None
+    return bool(modifier and "TOP" in modifier.raw_upper.split())
+
+
+def templated(segment: BaseSegment) -> bool:
+    """Did any of this come out of a template?"""
+    return any(r.is_templated for r in segment.raw_segments)
+
+
+def lex(context: RuleContext, sql: str) -> list[BaseSegment]:
+    """Turn replacement SQL into segments."""
+    segments, _ = Lexer(dialect=context.dialect.name).lex(sql)
+    return [s for s in segments if not s.is_type("end_of_file") and not s.is_meta]
+
+
+def cased(like: BaseSegment, sql: str) -> str:
+    """Lower case generated SQL if the code it replaces is lower case."""
+    first = next((r for r in like.raw_segments if r.raw.isidentifier()), None)
+    return sql.lower() if first is not None and first.raw.islower() else sql
+
+
+def predicates(segments: Sequence[BaseSegment]) -> list[list[BaseSegment]]:
+    """Break a filter into the individual tests joined by AND and OR."""
+    for word in ("OR", "AND"):
+        parts = split_boolean(segments, word)
+        if len(parts) > 1:
+            return [leaf for part in parts for leaf in predicates(part)]
+    return [unwrap(segments)]
+
+
+def qualifier(column: BaseSegment) -> str:
+    """The table part of a column reference, or an empty string."""
+    return column.raw_upper.rpartition(".")[0]
+
+
+def replace(
+    context: RuleContext, segment: BaseSegment, sql: str
+) -> list[LintFix] | None:
+    """Replace a segment with new SQL.
+
+    Returns None, meaning report without a fix, when the segment holds
+    templated code or comments that the replacement would lose.
+    """
+    if templated(segment) or any(r.is_comment for r in segment.raw_segments):
+        return None
+    return [LintFix.replace(segment, lex(context, sql))]
+
+
+def replace_run(
+    context: RuleContext,
+    root: BaseSegment,
+    first: BaseSegment,
+    last: BaseSegment,
+    sql: str,
+) -> list[LintFix] | None:
+    """Replace everything between two sibling segments, inclusive."""
+    path = root.path_to(first)
+    siblings = list(path[-1].segment.segments) if path else []
+    start = next((n for n, s in enumerate(siblings) if s is first), None)
+    end = next((n for n, s in enumerate(siblings) if s is last), None)
+    if start is None or end is None or end < start:
+        return None
+    run = [s for s in siblings[start : end + 1] if not s.is_meta]
+    if any(templated(s) or any(r.is_comment for r in s.raw_segments) for s in run):
+        return None
+    fixes = replace(context, first, sql)
+    return fixes and fixes + [LintFix.delete(s) for s in run[1:]]
+
+
+def delete_with_space_before(
+    parent: BaseSegment, segment: BaseSegment
+) -> list[LintFix] | None:
+    """Delete a segment and the whitespace that leads up to it."""
+    if templated(segment) or any(r.is_comment for r in segment.raw_segments):
+        return None
+    fixes = [LintFix.delete(segment)]
+    siblings = list(parent.segments)
+    i = next(n for n, s in enumerate(siblings) if s is segment)
+    while i > 0:
+        i -= 1
+        if siblings[i].is_type("whitespace", "newline"):
+            fixes.append(LintFix.delete(siblings[i]))
+        elif not siblings[i].is_meta:
+            break
+    # Never pull code up onto the end of an inline comment.
+    if siblings[i].is_type("inline_comment"):
+        fixes = fixes[:1]
+    return fixes
+
+
+def delete_with_space_after(parent: BaseSegment, segment: BaseSegment) -> list[LintFix]:
+    """Delete a segment and the whitespace that follows it."""
+    fixes = [LintFix.delete(segment)]
+    siblings = list(parent.segments)
+    i = next(n for n, s in enumerate(siblings) if s is segment)
+    for sibling in siblings[i + 1 :]:
+        if sibling.is_type("whitespace"):
+            fixes.append(LintFix.delete(sibling))
+        elif not sibling.is_meta:
+            break
+    return fixes

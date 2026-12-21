@@ -1,0 +1,423 @@
+[SAME] cd_gt_0
+    bad  parts 116/116 MB 1717 | Aggregate < TableScan
+    good parts 116/116 MB 1717 | Aggregate < TableScan
+[SAME] cd_gt_1
+    bad  parts 116/116 MB 1717 | Filter < Aggregate < TableScan
+    good parts 116/116 MB 1717 | Filter < Aggregate < TableScan
+[SAME] approx
+    bad  parts 116/116 MB 1717 | Aggregate < TableScan
+    good parts 116/116 MB 1717 | Aggregate < TableScan
+[SAME] max_distinct
+    bad  parts 116/116 MB 1717 | Aggregate < TableScan
+    good parts 116/116 MB 1717 | Aggregate < TableScan
+[SAME] in_distinct
+    bad  parts 48/48 MB 555 | Aggregate < SemiJoin < Aggregate < TableScan < JoinFilter < TableScan
+    good parts 48/48 MB 555 | Aggregate < SemiJoin < Aggregate < TableScan < JoinFilter < TableScan
+[DIFF] in_union
+    bad  parts 80/80 MB 982 | Aggregate < InnerJoin < Aggregate < UnionAll < Filter < TableScan < Filter < TableScan < JoinFilter < TableScan
+    good parts 80/80 MB 982 | Aggregate < SemiJoin < TableScan < UnionAll < Filter < JoinFilter < TableScan < Filter < JoinFilter < TableScan
+[DIFF] union_branch_distinct
+    bad  parts 148/148 MB 2163 | Aggregate < UnionAll < Aggregate < TableScan < Aggregate < TableScan
+    good parts 148/148 MB 2163 | Aggregate < UnionAll < TableScan < TableScan
+[DIFF] union_vs_all
+    bad  parts 148/148 MB 2163 | Aggregate < UnionAll < TableScan < TableScan
+    good parts 148/148 MB 2163 | UnionAll < TableScan < TableScan
+[DIFF] scalar_count_exists
+    bad  parts 40/40 MB 451 | Aggregate < Aggregate < InnerJoin < Aggregate < Filter < Aggregate < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+[SAME] array_size_agg
+    bad  parts 116/116 MB 1717 | Aggregate < TableScan
+    good parts 116/116 MB 1717 | Aggregate < TableScan
+[DIFF] array_agg_first
+    bad  parts 32/32 MB 427 | Aggregate < Sort < TableScan
+    good parts 32/32 MB 427 | Aggregate < TableScan
+[DIFF] distinct_window
+    bad  parts 116/116 MB 1717 | Aggregate < WindowFunction < TableScan
+    good parts 116/116 MB 1717 | Aggregate < TableScan
+[SAME] having_key
+    bad  parts 116/116 MB 1717 | Aggregate < Filter < TableScan
+    good parts 116/116 MB 1717 | Aggregate < Filter < TableScan
+[DIFF] cte_order_by
+    bad  parts 232/232 MB 3434 | Aggregate < Sort < TableScan
+    good parts 116/116 MB 1717 | Aggregate < TableScan
+[DIFF] cte_order_by_passthru
+    bad  parts 232/232 MB 3434 | Sort < TableScan
+    good parts 116/116 MB 1717 | TableScan
+[DIFF] global_rn1
+    bad  parts 64/64 MB 854 | Filter < WindowFunction < TableScan
+    good parts 32/32 MB 427 | SortWithLimit < TableScan
+[DIFF] order_random
+    bad  parts 32/32 MB 427 | SortWithLimit < TableScan
+    good parts 32/32 MB 427 | TableScan
+[SAME] rn_subquery
+    bad  parts 32/32 MB 427 | Filter < WindowFunction < TableScan
+    good parts 32/32 MB 427 | Filter < WindowFunction < TableScan
+[SAME] p_to_date
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_cast_date
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_trunc_month
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_year
+    bad  parts 5/32 MB 71 | Aggregate < Filter < TableScan
+    good parts 5/32 MB 71 | Aggregate < Filter < TableScan
+[SAME] p_year_date
+    bad  parts 116/116 MB 1717 | Aggregate < Filter < TableScan
+    good parts 116/116 MB 1717 | Aggregate < Filter < TableScan
+[SAME] p_extract_year
+    bad  parts 5/32 MB 71 | Aggregate < Filter < TableScan
+    good parts 5/32 MB 71 | Aggregate < Filter < TableScan
+[SAME] p_date_part
+    bad  parts 5/32 MB 71 | Aggregate < Filter < TableScan
+    good parts 5/32 MB 71 | Aggregate < Filter < TableScan
+[DIFF] p_to_char
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_to_char_month
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_cast_varchar
+    bad  parts 32/32 MB 446 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[DIFF] p_datediff
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 3 | Aggregate < Filter < TableScan
+[SAME] p_dateadd
+    bad  parts 1/32 MB 3 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 3 | Aggregate < Filter < TableScan
+[SAME] p_arith
+    bad  parts 1/32 MB 16 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[SAME] p_mult
+    bad  parts 1/32 MB 16 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[SAME] p_coalesce_date
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_coalesce_str
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_nvl_num
+    bad  parts 1/32 MB 16 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[SAME] p_left
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_substr
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_like_prefix
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_ilike_prefix
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_upper
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_trim
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_rlike
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_like_leading
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_str_to_date
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_case
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] p_iff
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_concat
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] p_subq_const
+    bad  parts 1/32 MB 17 | Aggregate < ValuesClause < Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] j_or
+    bad  parts 10/10 MB 31 | Aggregate < Aggregate < CartesianJoin < TableScan < Aggregate < TableScan
+    good parts 10/10 MB 31 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[SAME] j_or_common
+    bad  parts 10/10 MB 31 | Aggregate < Aggregate < InnerJoin < TableScan < Aggregate < Filter < JoinFilter < TableScan
+    good parts 10/10 MB 31 | Aggregate < Aggregate < InnerJoin < TableScan < Aggregate < Filter < JoinFilter < TableScan
+[DIFF] j_range
+    bad  parts 10/10 MB 31 | Aggregate < RangeJoin < TableScan < TableScan
+    good parts 10/10 MB 31 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[DIFF] j_not_in
+    bad  parts 40/40 MB 451 | Aggregate < AntiJoin < Aggregate < Filter < TableScan < TableScan
+    good parts 40/40 MB 451 | Aggregate < AntiJoin < Aggregate < TableScan < TableScan
+[DIFF] j_not_in_nullable
+    bad  parts 40/40 MB 451 | Aggregate < Generator < Aggregate < AntiJoin < Aggregate < TableScan < Filter < TableScan
+    good parts 40/40 MB 451 | Aggregate < AntiJoin < Aggregate < TableScan < TableScan
+[DIFF] j_left_null
+    bad  parts 40/40 MB 451 | Aggregate < AntiJoin < Aggregate < Filter < TableScan < Filter < TableScan
+    good parts 40/40 MB 451 | Aggregate < AntiJoin < Aggregate < TableScan < TableScan
+[SAME] j_left_filter
+    bad  parts 40/40 MB 451 | Aggregate < Aggregate < InnerJoin < Aggregate < Filter < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < Aggregate < InnerJoin < Aggregate < Filter < TableScan < JoinFilter < TableScan
+[DIFF] j_equal_null
+    bad  parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < Filter < TableScan < JoinFilter < TableScan
+[DIFF] j_not_distinct
+    bad  parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < Filter < TableScan < JoinFilter < TableScan
+[DIFF] j_coalesce
+    bad  parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < Filter < TableScan < JoinFilter < TableScan
+[DIFF] j_cast
+    bad  parts 40/40 MB 451 | Aggregate < Aggregate < InnerJoin < TableScan < Aggregate < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[SAME] j_in_vs_exists
+    bad  parts 40/40 MB 451 | Aggregate < SemiJoin < Aggregate < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < SemiJoin < Aggregate < TableScan < JoinFilter < TableScan
+[SAME] s_cte_star
+    bad  parts 116/116 MB 1717 | Aggregate < TableScan
+    good parts 116/116 MB 1717 | Aggregate < TableScan
+[DIFF] s_cte_twice
+    bad  parts 2/32 MB 35 | CartesianJoin < Aggregate < WithReference < Filter < WithClause < Filter < TableScan < CartesianJoin < Aggregate < WithReference < Filter < ValuesClause
+    good parts 2/64 MB 35 | CartesianJoin < Aggregate < Filter < TableScan < CartesianJoin < Aggregate < Filter < TableScan < ValuesClause
+[SAME] s_parse_json_repeat
+    bad  parts 32/32 MB 427 | TableScan
+    good parts 32/32 MB 427 | TableScan
+[SAME] s_like_contains
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 32/32 MB 427 | Aggregate < Filter < TableScan
+[SAME] s_like_noglob
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] s_count_star_1
+    bad  parts 0/0 MB 0 | Generator
+    good parts 0/0 MB 0 | Generator
+[DIFF] s_recursive
+    bad  parts 0/0 MB 0 | Aggregate < RecursiveWithClause < ValuesClause < Filter
+    good parts 0/0 MB 0 | Aggregate < Generator
+[DIFF] q_datekey
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_datediff_lt_curdate
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_datediff_month_0
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_datediff_date_col
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_datediff_reversed
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_date_minus
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_timestampdiff
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_date_fn
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_date_between
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_last_day
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_time_slice
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_convert_tz
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_month_and_year
+    bad  parts 2/32 MB 35 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_monthname
+    bad  parts 5/32 MB 71 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_try_to_date
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_try_cast
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_str_cast_date
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_split_part
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_replace
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_nullif
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_lower
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_ltrim
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_charindex
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_position
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_regexp_like
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_regexp_substr
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_right
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_equal_null
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_not_distinct
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_like_any
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_implicit_str
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_floor
+    bad  parts 5/32 MB 71 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_concat_fn
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_coalesce_cols
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_or_same_col
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_or_isnull
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_in_subquery
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] q_decode
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_to_timestamp
+    bad  parts 1/32 MB 3 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_epoch
+    bad  parts 1/32 MB 3 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] q_hash
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] o_implicit_num
+    bad  parts 1/32 MB 16 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[SAME] o_cast_int
+    bad  parts 1/32 MB 16 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[SAME] o_to_number
+    bad  parts 1/32 MB 16 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[SAME] o_floor
+    bad  parts 1/32 MB 16 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[DIFF] o_round
+    bad  parts 32/32 MB 446 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[SAME] o_abs
+    bad  parts 1/32 MB 16 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[DIFF] o_to_varchar_in
+    bad  parts 32/32 MB 446 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 16 | Aggregate < Filter < TableScan
+[DIFF] o_implicit_str_num
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[SAME] o_convert_tz_ltz
+    bad  parts 1/32 MB 17 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] o_sku_vs_number
+    bad  parts 32/32 MB 427 | Aggregate < Filter < TableScan
+    good parts 1/32 MB 17 | Aggregate < Filter < TableScan
+[DIFF] r_intersect_distinct
+    bad  parts 148/148 MB 2163 | SemiJoin < Aggregate < TableScan < Aggregate < JoinFilter < TableScan
+    good parts 148/148 MB 2163 | Aggregate < Aggregate < SemiJoin < Aggregate < TableScan < Aggregate < JoinFilter < TableScan
+[DIFF] r_except_distinct
+    bad  parts 148/148 MB 2163 | AntiJoin < Aggregate < TableScan < Aggregate < JoinFilter < TableScan
+    good parts 148/148 MB 2163 | Aggregate < Aggregate < AntiJoin < Aggregate < TableScan < Aggregate < TableScan
+[SAME] r_exists_distinct
+    bad  parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_in_group_by
+    bad  parts 40/40 MB 451 | Aggregate < InnerJoin < Aggregate < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+[SAME] r_in_order_by
+    bad  parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+[SAME] r_exists_order_by
+    bad  parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_derived_order_by
+    bad  parts 64/64 MB 854 | Aggregate < Sort < TableScan
+    good parts 32/32 MB 427 | Aggregate < TableScan
+[DIFF] r_join_order_by
+    bad  parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < Sort < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[SAME] r_order_by_resorted
+    bad  parts 64/64 MB 854 | Sort < TableScan
+    good parts 64/64 MB 854 | Sort < TableScan
+[DIFF] r_exists_count_gt0
+    bad  parts 32/32 MB 427 | CartesianJoin < Aggregate < Filter < TableScan < ValuesClause
+    good parts 32/32 MB 427 | Limit < Filter < TableScan < ValuesClause
+[DIFF] r_or_null_join
+    bad  parts 40/40 MB 451 | Aggregate < InnerJoin < Filter < TableScan < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_or_two_keys
+    bad  parts 40/40 MB 451 | Aggregate < CartesianJoin < TableScan < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_in_two_keys
+    bad  parts 40/40 MB 451 | Aggregate < CartesianJoin < TableScan < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_or_with_eq
+    bad  parts 40/40 MB 451 | Aggregate < Aggregate < InnerJoin < TableScan < Aggregate < Filter < JoinFilter < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_or_in_where
+    bad  parts 40/40 MB 451 | Aggregate < Aggregate < CartesianJoin < TableScan < Aggregate < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_like_join
+    bad  parts 40/40 MB 451 | Aggregate < Aggregate < CartesianJoin < TableScan < Aggregate < TableScan
+    good parts 40/40 MB 451 | Aggregate < Aggregate < InnerJoin < TableScan < Aggregate < JoinFilter < TableScan
+[DIFF] r_inequality
+    bad  parts 40/40 MB 451 | Aggregate < CartesianJoin < TableScan < TableScan
+    good parts 40/40 MB 451 | Aggregate < InnerJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_left_or
+    bad  parts 40/40 MB 451 | Aggregate < LeftOuterJoin < TableScan < TableScan
+    good parts 40/40 MB 451 | Aggregate < LeftOuterJoin < TableScan < Filter < JoinFilter < TableScan
+[DIFF] r_exists_or
+    bad  parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < TableScan
+    good parts 40/40 MB 451 | Aggregate < SemiJoin < TableScan < JoinFilter < TableScan
+[DIFF] r_min_max_bool
+    bad  parts 0/8 MB 0 | Aggregate < TableScan
+    good parts 0/0 MB 0 | Generator
+[SAME] r_cd_multi
+    bad  parts 8/8 MB 24 | Aggregate < TableScan
+    good parts 8/8 MB 24 | Aggregate < TableScan
+[SAME] r_cd_over
+    bad  parts 8/8 MB 24 | WindowFunction < TableScan
+    good parts 8/8 MB 24 | WindowFunction < TableScan
+[DIFF] r_group_by_distinct
+    bad  parts 32/32 MB 427 | Aggregate < Aggregate < TableScan
+    good parts 32/32 MB 427 | Aggregate < TableScan

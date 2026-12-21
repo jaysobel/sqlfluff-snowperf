@@ -1,0 +1,12 @@
+rule: SnowPerf_AG06
+
+test_pass_by_default:
+  pass_str: |
+    select count(distinct x) as n from t
+
+test_fail_when_enabled:
+  fail_str: |
+    select count(distinct x) as n from t
+  configs:
+    rules:
+      snowperf_flag_exact_distinct: true

@@ -1,0 +1,17 @@
+rule: SnowPerf_AG05
+
+test_fail_first_value:
+  fail_str: |
+    select distinct a, first_value(x) over (partition by a order by b) as f from t
+
+test_pass_ranking:
+  pass_str: |
+    select distinct a, row_number() over (partition by a order by b) as f from t
+
+test_pass_unpartitioned:
+  pass_str: |
+    select distinct a, sum(x) over () as f from t
+
+test_pass_window_in_subquery:
+  pass_str: |
+    select distinct a from (select a, sum(x) over (partition by a) as s from t) as q

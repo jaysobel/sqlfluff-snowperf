@@ -1,0 +1,15 @@
+rule: SnowPerf_AG03
+
+test_fix:
+  fail_str: |
+    select array_size(array_agg(distinct a.x)) as n from t as a
+  fix_str: |
+    select count(distinct a.x) as n from t as a
+
+test_report_only_with_comment:
+  fail_str: |
+    select array_size(array_agg(x /* why */)) as n from t
+
+test_pass_plain_array:
+  pass_str: |
+    select array_size(tags) as n from t

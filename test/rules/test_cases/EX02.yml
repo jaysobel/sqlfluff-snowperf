@@ -1,0 +1,27 @@
+rule: SnowPerf_EX02
+
+test_fail_numbers:
+  fail_str: |
+    with recursive s as (select 1 as n union all select n + 1 from s where n < 10)
+
+    select n from s
+
+test_pass_hierarchy:
+  pass_str: |
+    with recursive s as (
+        select id, 1 as depth from t where parent_id is null
+        union all
+        select t.id, s.depth + 1 from t inner join s on t.parent_id = s.id
+    )
+
+    select id from s
+
+test_pass_string_walk:
+  pass_str: |
+    with recursive s as (
+        select k, 1 as n from t
+        union all
+        select substr(k, 2), n + 1 from s where k <> ''
+    )
+
+    select n from s

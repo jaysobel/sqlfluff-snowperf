@@ -1,0 +1,53 @@
+rule: SnowPerf_JN02
+
+test_fail_like:
+  fail_str: |
+    select a.x from a inner join b on a.k like b.pattern
+
+test_fail_left_with_key_in_where:
+  fail_str: |
+    select a.x from a left join b on a.ts > b.ts where a.k = b.k
+
+test_pass_inner_with_key_in_where:
+  pass_str: |
+    select a.x from a inner join b on a.ts > b.ts where a.k = b.k
+
+test_pass_constant:
+  pass_str: |
+    select a.x from a left join b on true inner join c on 1 = 1
+
+test_pass_one_sided:
+  pass_str: |
+    select a.x from a left join b on b.is_latest
+
+test_pass_unqualified_equality:
+  pass_str: |
+    select x from a inner join b on k = j
+
+test_pass_equal_null:
+  pass_str: |
+    select a.x from a inner join b on equal_null(a.k, b.k)
+
+test_pass_is_not_distinct_from:
+  pass_str: |
+    select a.x from a inner join b on a.k is not distinct from b.k
+
+test_pass_using:
+  pass_str: |
+    select a.x from a inner join b using (k)
+
+test_pass_asof:
+  pass_str: |
+    select a.x from a asof join b match_condition (a.ts >= b.ts) on a.k = b.k
+
+test_pass_all_pairs:
+  pass_str: |
+    select a.x from a inner join a as b on a.k <> b.k
+
+test_pass_collate:
+  pass_str: |
+    select a.x from a inner join b on collate(a.k, 'en-ci') = b.k
+
+test_pass_is_distinct_from:
+  pass_str: |
+    select a.x from a inner join b on a.k is distinct from b.k

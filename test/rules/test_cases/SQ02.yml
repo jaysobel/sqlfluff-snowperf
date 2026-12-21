@@ -1,0 +1,23 @@
+rule: SnowPerf_SQ02
+
+test_report_only:
+  fail_str: |
+    select a from t
+    union
+    select a from u
+
+test_fix_inside_in:
+  fail_str: |
+    select a from t where a in (select a from u union select a from v)
+  fix_str: |
+    select a from t where a in (select a from u union all select a from v)
+
+test_report_only_inside_in_with_limit:
+  fail_str: |
+    select a from t where a in (select a from u union select a from v limit 5)
+
+test_pass_union_distinct:
+  pass_str: |
+    select a from t
+    union distinct
+    select a from u

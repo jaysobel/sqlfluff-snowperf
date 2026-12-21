@@ -1,0 +1,32 @@
+rule: SnowPerf_AG02
+
+test_report_only_by_default:
+  fail_str: |
+    select a from t group by a having count(distinct x) > 1
+
+test_unsafe_fix:
+  fail_str: |
+    select a from t group by a having count(distinct x) > 1
+  fix_str: |
+    select a from t group by a having min(x) <> max(x)
+  configs: &unsafe
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_unsafe_fix_reversed:
+  fail_str: |
+    select a from t group by a having 1 < count(distinct x)
+  fix_str: |
+    select a from t group by a having max(x) <> min(x)
+  configs: *unsafe
+
+test_unsafe_fix_exactly_one:
+  fail_str: |
+    select count(distinct x) = 1 as one from t
+  fix_str: |
+    select min(x) = max(x) as one from t
+  configs: *unsafe
+
+test_pass_not_one:
+  pass_str: |
+    select count(distinct x) <= 1 as c from t

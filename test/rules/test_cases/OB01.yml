@@ -1,0 +1,45 @@
+rule: SnowPerf_OB01
+
+test_fix_derived_table:
+  fail_str: |
+    select a, count(*) as n from (select a from t order by a) as q group by a
+  fix_str: |
+    select a, count(*) as n from (select a from t) as q group by a
+
+test_report_only_when_result_is_unsorted:
+  fail_str: |
+    with q as (select a from t order by a)
+
+    select a from q
+
+test_report_only_with_array_agg:
+  fail_str: |
+    with q as (select a, b from t order by b)
+
+    select a, array_agg(b) as bs from q group by a
+
+test_report_only_with_unsorted_limit:
+  fail_str: |
+    with q as (select a from t order by a),
+
+    r as (select a from q limit 5)
+
+    select a, count(*) as n from r group by a
+
+test_pass_limit:
+  pass_str: |
+    select a from (select a from t order by a limit 10) as q
+
+test_pass_top:
+  pass_str: |
+    select a from (select top 10 a from t order by a) as q
+
+test_pass_outer:
+  pass_str: |
+    select a from t order by a
+
+test_pass_window:
+  pass_str: |
+    with q as (select row_number() over (partition by a order by b) as r from t)
+
+    select r from q

@@ -1,0 +1,26 @@
+rule: SnowPerf_WN01
+
+test_report_only_by_default:
+  fail_str: |
+    select sum(x) over (partition by a order by b) as s from t
+
+test_unsafe_fix:
+  fail_str: |
+    select sum(x) over (partition by a order by b desc) as s from t
+  fix_str: |
+    select sum(x) over (partition by a order by b desc rows between unbounded preceding and current row) as s from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_pass_frame:
+  pass_str: |
+    select sum(x) over (order by b rows between 6 preceding and current row) as s from t
+
+test_pass_ranking:
+  pass_str: |
+    select row_number() over (partition by a order by b) as s from t
+
+test_pass_explicit_range:
+  pass_str: |
+    select sum(x) over (order by b range between unbounded preceding and current row) as s from t

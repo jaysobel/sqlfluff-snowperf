@@ -1,0 +1,31 @@
+rule: SnowPerf_JN01
+
+test_fail_left:
+  fail_str: |
+    select a.x from a left join b on (a.k = b.k or a.j = b.j) and b.live
+
+test_fail_merge:
+  fail_str: |
+    merge into a using b on a.k = b.k or a.j = b.j
+    when not matched then insert (k) values (b.k)
+
+test_pass_inner:
+  pass_str: |
+    select a.x from a inner join b on a.k = b.k or a.j = b.j
+
+test_pass_shared_key:
+  pass_str: |
+    select a.x from a left join b on (a.k = b.k and b.t = 1) or (a.k = b.k and b.t = 2)
+
+test_pass_other_key:
+  pass_str: |
+    select a.x from a left join b on a.k = b.k and (a.j = b.j or a.i = b.i)
+
+test_pass_null_safe:
+  pass_str: |
+    select a.x from a left join b on a.k = b.k or (a.k is null and b.k is null)
+
+test_pass_merge_update_only:
+  pass_str: |
+    merge into a using b on a.k = b.k or a.j = b.j
+    when matched then update set x = b.x

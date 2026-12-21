@@ -1,0 +1,30 @@
+rule: SnowPerf_PR03
+
+test_fail_list:
+  fail_str: |
+    select a from t where split_part(k, '-', 1) in ('a', 'b')
+
+test_fail_nested_or:
+  fail_str: |
+    select a from t where b = 1 and (c = 2 or trim(k) = 'a')
+
+test_pass_functions_that_prune:
+  pass_str: |
+    select a from t
+    where to_date(ts) = '2024-01-01' and coalesce(k, 'x') = 'a' and left(k, 2) = 'ab'
+
+test_pass_constant_side:
+  pass_str: |
+    select a from t where k = lower('ABC')
+
+test_custom_list:
+  pass_str: |
+    select a from t where lower(k) = 'a'
+  configs:
+    rules:
+      snowperf_nonpruning_functions: replace
+
+test_pass_tests_that_cannot_prune:
+  pass_str: |
+    select a from t
+    where lower(k) not in ('a') and lower(k) <> 'b' and lower(k) like '%c%' and trim(k) = ''

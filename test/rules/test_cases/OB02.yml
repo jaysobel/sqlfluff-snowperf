@@ -1,0 +1,13 @@
+rule: SnowPerf_OB02
+
+test_fail_top_n:
+  fail_str: |
+    select a from t qualify row_number() over (order by b) <= 10
+
+test_pass_partitioned:
+  pass_str: |
+    select a from t qualify row_number() over (partition by a order by b) = 1
+
+test_pass_later_rows:
+  pass_str: |
+    select a from t qualify row_number() over (order by b) > 10

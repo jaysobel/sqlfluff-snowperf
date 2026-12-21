@@ -1,0 +1,24 @@
+rule: SnowPerf_EX03
+
+test_fail_three:
+  fail_str: |
+    insert into t (a) values (1);
+    insert into t (a) values (2);
+    insert into t (a) values (3);
+
+test_pass_two:
+  pass_str: |
+    insert into t (a) values (1);
+    insert into t (a) values (2);
+
+test_pass_different_tables:
+  pass_str: |
+    insert into t (a) values (1);
+    insert into u (a) values (2);
+    insert into t (a) values (3);
+
+test_pass_insert_select:
+  pass_str: |
+    insert into t (a) select 1;
+    insert into t (a) select 2;
+    insert into t (a) select 3;

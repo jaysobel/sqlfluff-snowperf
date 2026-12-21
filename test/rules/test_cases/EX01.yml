@@ -1,0 +1,29 @@
+rule: SnowPerf_EX01
+
+test_fix_without_brackets:
+  fail_str: |
+    select a from t where d >= dateadd('day', -7, current_timestamp::date)
+  fix_str: |
+    select a from t where d >= dateadd('day', -7, current_date())
+
+test_fix_functions:
+  fail_str: |
+    SELECT TO_DATE(GETDATE()) AS a, CAST(CURRENT_TIMESTAMP() AS DATE) AS b
+  fix_str: |
+    SELECT CURRENT_DATE() AS a, CURRENT_DATE() AS b
+
+test_report_only_date_trunc:
+  fail_str: |
+    select a from t where ts >= date_trunc('month', current_timestamp())
+
+test_pass_hour:
+  pass_str: |
+    select a from t where ts >= date_trunc('hour', current_timestamp())
+
+test_pass_utc:
+  pass_str: |
+    select a from t where d = sysdate()::date
+
+test_pass_timestamp:
+  pass_str: |
+    select current_timestamp() as loaded_at from t

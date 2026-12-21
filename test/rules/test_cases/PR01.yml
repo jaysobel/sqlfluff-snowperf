@@ -1,0 +1,49 @@
+rule: SnowPerf_PR01
+
+test_fix_column_first:
+  fail_str: |
+    select a from t where b = 1 and datediff('day', t.ts, current_date()) < 30
+  fix_str: |
+    select a from t where b = 1 and to_date(t.ts) > dateadd('day', -30, current_date())
+
+test_fix_column_second:
+  fail_str: |
+    select a from t where datediff(day, '2024-01-01', ts) >= 7
+  fix_str: |
+    select a from t where to_date(ts) >= dateadd('day', 7, to_date('2024-01-01'))
+
+test_fix_zero:
+  fail_str: |
+    select a from t where datediff('day', ts, current_date()) = 0
+  fix_str: |
+    select a from t where to_date(ts) = current_date()
+
+test_fix_timestamp_side:
+  fail_str: |
+    select a from t where 7 >= datediff(day, ts, current_timestamp())
+  fix_str: |
+    select a from t where to_date(ts) >= dateadd('day', -7, to_date(current_timestamp()))
+
+test_report_only_hours:
+  fail_str: |
+    select a from t where datediff('hour', ts, current_timestamp()) <= 24
+
+test_report_only_between:
+  fail_str: |
+    select a from t where datediff('day', ts, current_date()) between 1 and 7
+
+test_report_only_expression:
+  fail_str: |
+    select a from t where datediff('day', coalesce(ts, x), current_date()) <= 7
+
+test_report_only_templated:
+  fail_str: |
+    {% set n = 7 %}select a from t where datediff('day', ts, current_date()) <= {{ n }}
+
+test_pass_two_columns:
+  pass_str: |
+    select a from t where datediff('day', started_at, ended_at) <= 7
+
+test_pass_select_list:
+  pass_str: |
+    select datediff('day', ts, current_date()) as age from t

@@ -1,0 +1,23 @@
+rule: SnowPerf_SQ01
+
+test_fix_not_exists:
+  fail_str: |
+    select a from t where (select count(*) from u where u.a = t.a) = 0
+  fix_str: |
+    select a from t where not exists (select 1 from u where u.a = t.a)
+
+test_report_only_reversed:
+  fail_str: |
+    select a from t where 0 < (select count(*) from u where u.a = t.a)
+
+test_pass_count_column:
+  pass_str: |
+    select a from t where (select count(b) from u where u.a = t.a) > 0
+
+test_pass_group_by:
+  pass_str: |
+    select a from t where (select count(*) from u group by b) > 0
+
+test_pass_threshold:
+  pass_str: |
+    select a from t where (select count(*) from u where u.a = t.a) > 3

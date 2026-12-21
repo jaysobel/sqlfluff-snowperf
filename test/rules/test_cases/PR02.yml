@@ -1,0 +1,47 @@
+rule: SnowPerf_PR02
+
+test_fix_day:
+  fail_str: |
+    select a from t where to_char(ts, 'yyyymmdd') >= '20240131'
+  fix_str: |
+    select a from t where to_date(ts) >= '2024-01-31'
+
+test_fix_month:
+  fail_str: |
+    select a from t where to_varchar(ts, 'YYYY-MM') = '2024-01'
+  fix_str: |
+    select a from t where date_trunc('month', to_date(ts)) = '2024-01-01'
+
+test_fix_year:
+  fail_str: |
+    SELECT a FROM t WHERE TO_CHAR(ts, 'YYYY') = '2024'
+  fix_str: |
+    SELECT a FROM t WHERE YEAR(ts) = 2024
+
+test_report_only_literal_does_not_match_format:
+  fail_str: |
+    select a from t where to_char(ts, 'YYYY-MM-DD') = '2024-1-5'
+
+test_report_only_cast:
+  fail_str: |
+    select a from t where id::varchar in ('1', '2')
+
+test_report_only_date_key:
+  fail_str: |
+    select a from t where to_number(to_char(ts, 'YYYYMMDD')) = 20240131
+
+test_report_only_like:
+  fail_str: |
+    select a from t where cast(ts as varchar) like '2024-01%'
+
+test_pass_json:
+  pass_str: |
+    select a from t where data:status::varchar = 'x' and f.value::varchar = 'y'
+
+test_pass_other_cast:
+  pass_str: |
+    select a from t where ts::date = '2024-01-01'
+
+test_pass_two_columns:
+  pass_str: |
+    select a from t where x::varchar = y

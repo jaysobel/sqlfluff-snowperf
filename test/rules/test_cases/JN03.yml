@@ -1,0 +1,19 @@
+rule: SnowPerf_JN03
+
+test_fix_inner:
+  fail_str: |
+    select a.x from a inner join b on b.live and a.k in (b.k, b.old_k)
+  fix_str: |
+    select a.x from a inner join b on b.live and (a.k = b.k or a.k = b.old_k)
+
+test_report_only_left:
+  fail_str: |
+    select a.x from a left join b on a.k in (b.k, b.old_k)
+
+test_pass_constants:
+  pass_str: |
+    select a.x from a inner join b on a.k = b.k and a.t in ('x', 'y')
+
+test_pass_with_other_key:
+  pass_str: |
+    select a.x from a inner join b on a.j = b.j and a.k in (b.k, b.old_k)

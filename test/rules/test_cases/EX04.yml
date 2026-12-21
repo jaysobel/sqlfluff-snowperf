@@ -1,0 +1,23 @@
+rule: SnowPerf_EX04
+
+test_fix_first:
+  fail_str: |
+    select split(a.k, ',')[0]::string as x from a
+  fix_str: |
+    select split_part(a.k, ',', 1) as x from a
+
+test_report_only_later_position:
+  fail_str: |
+    select split(k, ',')[1]::varchar as x from t
+
+test_report_only_variant:
+  fail_str: |
+    select split(k, ',')[0] as x from t
+
+test_report_only_other_type:
+  fail_str: |
+    select split(k, ',')[0]::int as x from t
+
+test_pass_whole_array:
+  pass_str: |
+    select split(k, ',') as x from t

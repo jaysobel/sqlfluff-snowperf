@@ -1,0 +1,17 @@
+rule: SnowPerf_EX05
+
+test_fix_cast:
+  fail_str: |
+    select to_char(t.ts, 'YYYY-MM-DD')::date as d from t
+  fix_str: |
+    select to_date(t.ts) as d from t
+
+test_fix_with_format:
+  fail_str: |
+    select to_date(to_char(ts, 'YYYYMMDD'), 'YYYYMMDD') as d from t
+  fix_str: |
+    select to_date(ts) as d from t
+
+test_pass_month:
+  pass_str: |
+    select to_date(to_char(ts, 'YYYY-MM'), 'YYYY-MM') as d from t

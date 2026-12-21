@@ -1,0 +1,17 @@
+rule: SnowPerf_JN04
+
+test_fail_one_side:
+  fail_str: |
+    select a.x from a inner join b on cast(a.k as varchar) = b.k
+
+test_fail_to_varchar:
+  fail_str: |
+    select a.x from a left join b on a.j = b.j and a.k = to_varchar(b.k)
+
+test_pass_json:
+  pass_str: |
+    select a.x from a inner join b on a.data:id::varchar = b.k
+
+test_pass_filter:
+  pass_str: |
+    select a.x from a inner join b on a.k = b.k and a.j::varchar = '1'

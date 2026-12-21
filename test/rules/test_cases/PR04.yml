@@ -1,0 +1,36 @@
+rule: SnowPerf_PR04
+
+test_report_only_by_default:
+  fail_str: |
+    select a from t where k rlike '.*foo.*'
+
+test_unsafe_fix_operator:
+  fail_str: |
+    select a from t where k rlike '.*foo.*' and b = 1
+  fix_str: |
+    select a from t where contains(k, 'foo') and b = 1
+  configs: &unsafe
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_unsafe_fix_prefix:
+  fail_str: |
+    SELECT REGEXP_LIKE(k, '^foo.*') AS x FROM t
+  fix_str: |
+    SELECT STARTSWITH(k, 'foo') AS x FROM t
+  configs: *unsafe
+
+test_unsafe_fix_equality:
+  fail_str: |
+    select a from t where regexp_like(k, 'foo')
+  fix_str: |
+    select a from t where k = 'foo'
+  configs: *unsafe
+
+test_pass_real_pattern:
+  pass_str: |
+    select a from t where k rlike '.*(foo|bar)[0-9]+.*' and regexp_like(k, 'a.b')
+
+test_pass_flags:
+  pass_str: |
+    select a from t where regexp_like(k, '.*foo.*', 'i')

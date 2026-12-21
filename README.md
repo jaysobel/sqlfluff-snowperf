@@ -1,0 +1,125 @@
+# sqlfluff-snowperf
+
+[SQLFluff](https://sqlfluff.com) rules that catch slow Snowflake SQL, and fix it where that is safe.
+
+```sql
+-- before
+SELECT customer_id, COUNT(DISTINCT order_id) > 0 AS has_order
+FROM orders
+WHERE DATEDIFF('day', created_at, CURRENT_DATE()) <= 7
+GROUP BY customer_id
+
+-- after `sqlfluff fix`
+SELECT customer_id, COUNT(order_id) > 0 AS has_order
+FROM orders
+WHERE TO_DATE(created_at) >= DATEADD('day', -7, CURRENT_DATE())
+GROUP BY customer_id
+```
+
+It reads only the SQL text, so it needs no Snowflake connection. It works on dbt projects and on plain folders of queries.
+
+Every rule was checked against real Snowflake query plans, and most were timed. Several popular tips made no difference and were left out. [The evidence page](docs/evidence.md) has both lists.
+
+## Install
+
+```shell
+pip install git+https://github.com/jaysobel/sqlfluff-snowperf
+```
+
+You need Python 3.10 or later and SQLFluff 3.4 or later. Then lint or fix with only these rules:
+
+```shell
+sqlfluff lint models --dialect snowflake --rules snowperf
+sqlfluff fix models --dialect snowflake --rules snowperf
+```
+
+In a project that already uses SQLFluff, the rules turn on as soon as the package is installed, unless your `.sqlfluff` file has a `rules` list. In that case, add `snowperf` to it. The rules do nothing for other dialects.
+
+## Rules
+
+"Speedup" is how much faster the recommended form ran on an X-Small warehouse. Expect different numbers on your data. "Full scan" means the filter read every partition when the recommended form read only a few.
+
+| Rule | What it catches | Speedup | Fix |
+| --- | --- | --- | --- |
+| [SnowPerf_PR01](docs/rules.md#snowperf_pr01) | `DATEDIFF` on a filtered column | 20x, full scan | Some cases |
+| [SnowPerf_PR02](docs/rules.md#snowperf_pr02) | `TO_CHAR` or `::VARCHAR` on a filtered column | 21x, full scan | Some cases |
+| [SnowPerf_PR03](docs/rules.md#snowperf_pr03) | `UPPER`, `TRIM`, `SPLIT_PART` and similar on a filtered column | Full scan | No |
+| [SnowPerf_PR04](docs/rules.md#snowperf_pr04) | Regular expression for a plain text match | 1.8x | Opt-in |
+| [SnowPerf_JN01](docs/rules.md#snowperf_jn01) | Outer join on an `OR` of different keys | Over 400x | No |
+| [SnowPerf_JN02](docs/rules.md#snowperf_jn02) | Join with no equality between the tables | Over 150x | No |
+| [SnowPerf_JN03](docs/rules.md#snowperf_jn03) | Join on `a.id IN (b.id, b.old_id)` | Over 230x | Some cases |
+| [SnowPerf_JN04](docs/rules.md#snowperf_jn04) | Join keys cast to strings | 3.6x | No |
+| [SnowPerf_AG01](docs/rules.md#snowperf_ag01) | `COUNT(DISTINCT x) > 0` | 3.0x | Yes |
+| [SnowPerf_AG02](docs/rules.md#snowperf_ag02) | `COUNT(DISTINCT x) > 1` | 2.6x | Opt-in |
+| [SnowPerf_AG03](docs/rules.md#snowperf_ag03) | `ARRAY_SIZE(ARRAY_AGG(x))` | 2.4x | Yes |
+| [SnowPerf_AG04](docs/rules.md#snowperf_ag04) | Sorted `ARRAY_AGG(...)[0]` | 1.4x | No |
+| [SnowPerf_AG05](docs/rules.md#snowperf_ag05) | `SELECT DISTINCT` over window aggregates | 3.0x | No |
+| [SnowPerf_AG06](docs/rules.md#snowperf_ag06) | Exact `COUNT(DISTINCT x)` (off by default) | 3.3x | No |
+| [SnowPerf_SQ01](docs/rules.md#snowperf_sq01) | `(SELECT COUNT(*) ...) > 0` instead of `EXISTS` | 1.6x | Some cases |
+| [SnowPerf_SQ02](docs/rules.md#snowperf_sq02) | `UNION` where `UNION ALL` may do | 10x | Some cases |
+| [SnowPerf_OB01](docs/rules.md#snowperf_ob01) | `ORDER BY` in a CTE or subquery | 8.4x | Some cases |
+| [SnowPerf_OB02](docs/rules.md#snowperf_ob02) | Unpartitioned `ROW_NUMBER() ... = 1` | 3.5x | No |
+| [SnowPerf_WN01](docs/rules.md#snowperf_wn01) | Running total with the default window frame | 2.4x | Opt-in |
+| [SnowPerf_EX01](docs/rules.md#snowperf_ex01) | `CURRENT_TIMESTAMP()::DATE` | Allows stored results | Some cases |
+| [SnowPerf_EX02](docs/rules.md#snowperf_ex02) | Recursive CTE that generates a series | 6.5x | No |
+| [SnowPerf_EX03](docs/rules.md#snowperf_ex03) | Runs of single-row `INSERT`s | 13x | No |
+| [SnowPerf_EX04](docs/rules.md#snowperf_ex04) | `SPLIT(x, ',')[0]` | 4.0x | Some cases |
+| [SnowPerf_EX05](docs/rules.md#snowperf_ex05) | `TO_DATE(TO_CHAR(ts, ...))` | 9.5x | Some cases |
+
+## Are the fixes safe?
+
+Fixes that are on by default are meant to return the same results. To check this, 311 queries were run on Snowflake before and after fixing, over rows with nulls, month ends, midnights and different time zones. All 311 matched.
+
+"Opt-in" fixes can change results in unusual cases, such as ties in a window's sort order. Each rule's page says when. They are only applied with `snowperf_unsafe_fixes = True`.
+
+A fix is skipped if it would touch Jinja code or lose a comment. The problem is still reported.
+
+## Settings
+
+```ini
+[sqlfluff]
+dialect = snowflake
+
+[sqlfluff:rules]
+# Apply the opt-in fixes.
+snowperf_unsafe_fixes = False
+# Turn on SnowPerf_AG06.
+snowperf_flag_exact_distinct = False
+# How many single-row INSERTs in a row to report.
+snowperf_insert_run_length = 3
+# Functions reported by SnowPerf_PR03. This replaces the default list.
+snowperf_nonpruning_functions = upper,lower,trim
+```
+
+Turn a rule off with `exclude_rules = SnowPerf_SQ02`, or for one line with `-- noqa: SnowPerf_SQ02`. You can also select a group: `snowperf.pruning`, `snowperf.joins`, `snowperf.aggregates`, `snowperf.subqueries`, `snowperf.sorting`, `snowperf.windows` or `snowperf.expressions`.
+
+## dbt
+
+Use SQLFluff's [dbt templater](https://docs.sqlfluff.com/en/stable/configuration/templating/dbt.html) as usual. To run on commit, add this to `.pre-commit-config.yaml`:
+
+```yaml
+- repo: https://github.com/sqlfluff/sqlfluff
+  rev: 4.6.1
+  hooks:
+    - id: sqlfluff-lint
+      additional_dependencies:
+        - git+https://github.com/jaysobel/sqlfluff-snowperf
+```
+
+If you use the dbt templater, also list `sqlfluff-templater-dbt` and your dbt adapter there.
+
+## What it cannot see
+
+The rules do not know your table sizes, clustering or data types. A finding on a small table may not be worth changing. The pruning rules matter most on large tables that are loaded or clustered in order of the filtered column.
+
+## Contributing
+
+```shell
+uv venv && uv pip install -e ".[dev]"
+.venv/bin/pytest -n auto
+.venv/bin/python scripts/build_docs.py  # after changing a rule's docstring
+```
+
+A new rule needs evidence: a query plan or timing pair in `benchmarks/`, plus passing and failing cases in `test/rules/test_cases/`.
+
+MIT licensed. Not affiliated with Snowflake or SQLFluff.
