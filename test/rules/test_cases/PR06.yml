@@ -1,0 +1,53 @@
+rule: SnowPerf_PR06
+
+test_fix_split:
+  fail_str: |
+    select a from t where b = 1 and array_contains(c::variant, split('x,y z', ','))
+  fix_str: |
+    select a from t where b = 1 and c in ('x', 'y z')
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fix_to_variant:
+  fail_str: |
+    select a from t where ARRAY_CONTAINS(TO_VARIANT(t.c), SPLIT('x', ','))
+  fix_str: |
+    select a from t where t.c IN ('x')
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_report_only_by_default:
+  fail_str: |
+    select a from t where array_contains(c::variant, split('x,y', ','))
+
+test_report_only_json:
+  fail_str: |
+    select a from t where array_contains(c::variant, parse_json('[1, 2]'))
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_report_only_templated:
+  fail_str: |
+    {% set l = 'x,y' %}select a from t where array_contains(c::variant, split('{{ l }}', ','))
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_pass_array_column:
+  pass_str: |
+    select a from t where array_contains('x'::variant, tags)
+
+test_pass_split_column:
+  pass_str: |
+    select a from t where array_contains('x'::variant, split(c, ','))
+
+test_pass_constructed:
+  pass_str: |
+    select a from t where array_contains(c::variant, array_construct('x', 'y'))
+
+test_pass_select_list:
+  pass_str: |
+    select array_contains(c::variant, split('x,y', ',')) from t

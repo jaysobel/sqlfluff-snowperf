@@ -1,0 +1,33 @@
+rule: SnowPerf_JN06
+
+test_fail_join:
+  fail_str: |
+    select x.id, sum(y.b) from t as x inner join t as y on x.a = y.a and y.ts <= x.ts group by x.id
+
+test_fail_rolling:
+  fail_str: |
+    select x.id, sum(y.b) from t as x left join t as y on x.a = y.a and y.ts between x.ts - 30 and x.ts group by 1
+
+test_fail_subquery:
+  fail_str: |
+    select x.id, (select sum(y.b) from t as y where y.a = x.a and y.ts <= x.ts) as s from t as x
+
+test_pass_pairs:
+  pass_str: |
+    select x.p, y.p, count(*) from t as x inner join t as y on x.a = y.a and x.p < y.p group by x.p, y.p
+
+test_pass_other_table:
+  pass_str: |
+    select x.id, sum(y.b) from t as x inner join u as y on x.a = y.a and y.ts <= x.ts group by x.id
+
+test_pass_no_group:
+  pass_str: |
+    select x.id, y.b from t as x inner join t as y on x.a = y.a and y.ts <= x.ts
+
+test_pass_parent:
+  pass_str: |
+    select x.id, count(y.id) from t as x inner join t as y on x.id = y.parent_id and y.ts <= x.ts group by x.id
+
+test_pass_other_columns:
+  pass_str: |
+    select x.id, sum(y.b) from t as x inner join t as y on x.a = y.a and y.started_at <= x.ended_at group by x.id

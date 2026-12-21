@@ -18,7 +18,7 @@ GROUP BY customer_id
 
 It reads only the SQL text, so it needs no Snowflake connection. It works on dbt projects and on plain folders of queries.
 
-Every rule was checked against real Snowflake query plans, and most were timed. Several popular tips made no difference and were left out. [The evidence page](docs/evidence.md) has both lists.
+There are 40 rules. Each was checked against real Snowflake query plans, and most were timed. Several popular tips made no difference and were left out. [The evidence page](docs/evidence.md) has both lists.
 
 ## Install
 
@@ -45,32 +45,48 @@ In a project that already uses SQLFluff, the rules turn on as soon as the packag
 | [SnowPerf_PR02](docs/rules.md#snowperf_pr02) | `TO_CHAR` or `::VARCHAR` on a filtered column | 21x, full scan | Some cases |
 | [SnowPerf_PR03](docs/rules.md#snowperf_pr03) | `UPPER`, `TRIM`, `SPLIT_PART` and similar on a filtered column | Full scan | No |
 | [SnowPerf_PR04](docs/rules.md#snowperf_pr04) | Regular expression for a plain text match | 1.8x | Opt-in |
+| [SnowPerf_PR05](docs/rules.md#snowperf_pr05) | `DATE_FROM_PARTS(YEAR(ts), MONTH(ts), 1)` | 10x, full scan | Some cases |
+| [SnowPerf_PR06](docs/rules.md#snowperf_pr06) | `ARRAY_CONTAINS(col, SPLIT('a,b', ','))` as a filter | 24x, full scan | Opt-in |
 | [SnowPerf_JN01](docs/rules.md#snowperf_jn01) | Outer join on an `OR` of different keys | Over 400x | No |
 | [SnowPerf_JN02](docs/rules.md#snowperf_jn02) | Join with no equality between the tables | Over 150x | No |
 | [SnowPerf_JN03](docs/rules.md#snowperf_jn03) | Join on `a.id IN (b.id, b.old_id)` | Over 230x | Some cases |
 | [SnowPerf_JN04](docs/rules.md#snowperf_jn04) | Join keys cast to strings | 3.6x | No |
+| [SnowPerf_JN05](docs/rules.md#snowperf_jn05) | Join on `a.x \|\| a.y = b.x \|\| b.y` | 5.9x | Opt-in |
+| [SnowPerf_JN06](docs/rules.md#snowperf_jn06) | Running total by joining a table to itself | 20x | No |
+| [SnowPerf_JN07](docs/rules.md#snowperf_jn07) | Range join for the latest earlier row, instead of `ASOF JOIN` | 5.9x | No |
 | [SnowPerf_AG01](docs/rules.md#snowperf_ag01) | `COUNT(DISTINCT x) > 0` | 3.0x | Yes |
 | [SnowPerf_AG02](docs/rules.md#snowperf_ag02) | `COUNT(DISTINCT x) > 1` | 2.6x | Opt-in |
 | [SnowPerf_AG03](docs/rules.md#snowperf_ag03) | `ARRAY_SIZE(ARRAY_AGG(x))` | 2.4x | Yes |
 | [SnowPerf_AG04](docs/rules.md#snowperf_ag04) | Sorted `ARRAY_AGG(...)[0]` | 1.4x | No |
 | [SnowPerf_AG05](docs/rules.md#snowperf_ag05) | `SELECT DISTINCT` over window aggregates | 3.0x | No |
 | [SnowPerf_AG06](docs/rules.md#snowperf_ag06) | Exact `COUNT(DISTINCT x)` (off by default) | 3.3x | No |
+| [SnowPerf_AG07](docs/rules.md#snowperf_ag07) | `MAX(ts::DATE)` instead of `MAX(ts)::DATE` | 149x | Opt-in |
+| [SnowPerf_AG08](docs/rules.md#snowperf_ag08) | Window totals, then `ROW_NUMBER() = 1` | 4.3x | No |
+| [SnowPerf_AG09](docs/rules.md#snowperf_ag09) | `COUNT(DISTINCT a \|\| b)` | 3.5x | Opt-in |
+| [SnowPerf_AG10](docs/rules.md#snowperf_ag10) | `ARRAY_CONTAINS(x, ARRAY_AGG(y))` | 13x | No |
 | [SnowPerf_SQ01](docs/rules.md#snowperf_sq01) | `(SELECT COUNT(*) ...) > 0` instead of `EXISTS` | 1.6x | Some cases |
 | [SnowPerf_SQ02](docs/rules.md#snowperf_sq02) | `UNION` where `UNION ALL` may do | 10x | Some cases |
+| [SnowPerf_SQ03](docs/rules.md#snowperf_sq03) | `EXISTS` on an `OR` of different keys | 40x | No |
+| [SnowPerf_SQ04](docs/rules.md#snowperf_sq04) | Several correlated subqueries on one table | 2.1x | No |
 | [SnowPerf_OB01](docs/rules.md#snowperf_ob01) | `ORDER BY` in a CTE or subquery | 8.4x | Some cases |
 | [SnowPerf_OB02](docs/rules.md#snowperf_ob02) | Unpartitioned `ROW_NUMBER() ... = 1` | 3.5x | No |
+| [SnowPerf_OB03](docs/rules.md#snowperf_ob03) | `QUALIFY ts = MAX(ts) OVER ()` | 54x | No |
+| [SnowPerf_OB04](docs/rules.md#snowperf_ob04) | `ORDER BY ts::DATE LIMIT 10` | 1.3x | No |
+| [SnowPerf_OB05](docs/rules.md#snowperf_ob05) | `COUNT(*) OVER ()` with `LIMIT` | 3.7x | No |
 | [SnowPerf_WN01](docs/rules.md#snowperf_wn01) | Running total with the default window frame | 2.4x | Opt-in |
 | [SnowPerf_EX01](docs/rules.md#snowperf_ex01) | `CURRENT_TIMESTAMP()::DATE` | Allows stored results | Some cases |
 | [SnowPerf_EX02](docs/rules.md#snowperf_ex02) | Recursive CTE that generates a series | 6.5x | No |
 | [SnowPerf_EX03](docs/rules.md#snowperf_ex03) | Runs of single-row `INSERT`s | 13x | No |
 | [SnowPerf_EX04](docs/rules.md#snowperf_ex04) | `SPLIT(x, ',')[0]` | 4.0x | Some cases |
 | [SnowPerf_EX05](docs/rules.md#snowperf_ex05) | `TO_DATE(TO_CHAR(ts, ...))` | 9.5x | Some cases |
+| [SnowPerf_EX06](docs/rules.md#snowperf_ex06) | `GROUP BY TO_CHAR(ts, 'YYYY-MM')` | 1.6x | No |
+| [SnowPerf_EX07](docs/rules.md#snowperf_ex07) | `REGEXP_REPLACE` and similar with a plain pattern | 2.5x | Some cases |
 
 ## Are the fixes safe?
 
-Fixes that are on by default are meant to return the same results. To check this, 311 queries were run on Snowflake before and after fixing, over rows with nulls, month ends, midnights and different time zones. All 311 matched.
+Fixes that are on by default are meant to return the same results. To check this, 374 queries were run on Snowflake before and after fixing, over rows with nulls, month ends, midnights and different time zones. All 374 matched.
 
-"Opt-in" fixes can change results in unusual cases, such as ties in a window's sort order. Each rule's page says when. They are only applied with `snowperf_unsafe_fixes = True`.
+"Opt-in" fixes can change results in unusual cases, such as ties in a window's sort order or columns of different types. Each rule's page says when. They are only applied with `snowperf_unsafe_fixes = True`.
 
 A fix is skipped if it would touch Jinja code or lose a comment. The problem is still reported.
 

@@ -207,4 +207,164 @@ CASES = [
         f"select max(distinct l_orderkey), max(distinct l_partkey) from {T}.lineitem",
         f"select max(l_orderkey + 0), max(l_partkey + 0) from {T}.lineitem",
     ),
+    (
+        "max_of_expression",
+        "select max(ts::date) from events",
+        "select max(ts)::date from events",
+    ),
+    (
+        "window_then_dedupe",
+        "select count(*), sum(s) from (select user_id, sum(amount) over (partition by user_id) s from events qualify row_number() over (partition by user_id order by ts)=1)",
+        "select count(*), sum(s) from (select user_id, sum(amount) s from events group by user_id)",
+    ),
+    (
+        "count_distinct_concat",
+        "select count(distinct user_id||'-'||event_day) from events",
+        "select count(distinct user_id, event_day) from events",
+    ),
+    (
+        "array_membership",
+        "select count_if(f) from (select user_id, array_contains('1998-01-01'::variant, array_agg(day_str)) f from events group by 1)",
+        "select count_if(f) from (select user_id, count_if(day_str='1998-01-01')>0 f from events group by 1)",
+    ),
+    (
+        "array_unique_agg",
+        "select sum(n) from (select user_id, array_size(array_unique_agg(event_day)) n from events group by 1)",
+        "select sum(n) from (select user_id, count(distinct event_day) n from events group by 1)",
+    ),
+    (
+        "global_window_max",
+        "select event_id, sku, email from events qualify ts = max(ts) over ()",
+        "select event_id, sku, email from events where ts=(select max(ts) from events)",
+    ),
+    (
+        "limit_by_date",
+        "select * from events order by ts::date desc nulls last limit 10",
+        "select * from events order by ts desc nulls last limit 10",
+    ),
+    (
+        "limit_by_coalesce",
+        "select * from events order by coalesce(ts,'1970-01-01'::timestamp_ntz) desc nulls last limit 10",
+        "select * from events order by ts desc nulls last limit 10",
+    ),
+    (
+        "count_over_limit",
+        "select *, count(*) over () n from events where amount > 1000 order by ts limit 10",
+        "select *, (select count(*) from events where amount > 1000) n from events where amount > 1000 order by ts limit 10",
+    ),
+    (
+        "exists_or",
+        "select count(*) from (select * from users where user_id<=20000) u where exists(select 1 from (select * from events where ts<'1992-01-09') e where e.user_id=u.user_id or e.email=u.email)",
+        "select count(*) from (select * from users where user_id<=20000) u where exists(select 1 from (select * from events where ts<'1992-01-09') e where e.user_id=u.user_id) or exists(select 1 from (select * from events where ts<'1992-01-09') e where e.email=u.email)",
+    ),
+    (
+        "exists_or_outer",
+        "select count(*) from (select * from users where user_id<=20000) u where exists(select 1 from (select * from events where ts<'1992-01-09') e where e.user_id=u.user_id or u.segment='BUILDING')",
+        "select count(*) from (select * from users where user_id<=20000) u where u.segment='BUILDING' or exists(select 1 from (select * from events where ts<'1992-01-09') e where e.user_id=u.user_id)",
+    ),
+    (
+        "repeated_subquery",
+        "select sum(a),sum(b),sum(c) from (select (select count(*) from events e where e.user_id=u.user_id) a,(select sum(amount) from events e where e.user_id=u.user_id) b,(select max(ts)::date-'1990-01-01'::date from events e where e.user_id=u.user_id) c from users u)",
+        "select sum(a),sum(b),sum(c) from (select coalesce(a,0) a,b,c from users u left join (select user_id,count(*) a,sum(amount) b,max(ts)::date-'1990-01-01'::date c from events group by 1) e on e.user_id=u.user_id)",
+    ),
+    (
+        "concat_join",
+        "select count(*) from snowflake_sample_data.tpch_sf10.lineitem l join snowflake_sample_data.tpch_sf10.partsupp p on l.l_partkey||'-'||l.l_suppkey=p.ps_partkey||'-'||p.ps_suppkey",
+        "select count(*) from snowflake_sample_data.tpch_sf10.lineitem l join snowflake_sample_data.tpch_sf10.partsupp p on l.l_partkey=p.ps_partkey and l.l_suppkey=p.ps_suppkey",
+    ),
+    (
+        "self_join_total",
+        "with m as (select event_id,ts,amount,user_id%500 g from events where ts<'1992-03-01') select count(*),sum(t) from (select a.event_id,sum(b.amount) t from m a join m b on b.g=a.g and b.ts<=a.ts group by a.event_id)",
+        "with m as (select event_id,ts,amount,user_id%500 g from events where ts<'1992-03-01') select count(*),sum(t) from (select event_id,sum(amount) over(partition by g order by ts) t from m)",
+    ),
+    (
+        "asof",
+        "with m as (select event_id,ts,amount,user_id%2000 g from events where ts<'1992-03-01') select count(*),sum(v) from (select a.event_id,b.amount v from m a left join m b on b.g=a.g and b.ts<=a.ts qualify row_number() over(partition by a.event_id order by b.ts desc)=1)",
+        "with m as (select event_id,ts,amount,user_id%2000 g from events where ts<'1992-03-01') select count(*),sum(b.amount) from m a asof join m b match_condition(a.ts>=b.ts) on b.g=a.g",
+    ),
+    (
+        "join_or_null",
+        "select count(*) from (select * from events where ts<'1992-01-09') e join (select * from users where user_id<=20000) u on u.nullable_id=e.user_id or u.nullable_id is null",
+        "select sum(c) from (select count(*) c from (select * from events where ts<'1992-01-09') e join (select * from users where user_id<=20000) u on u.nullable_id=e.user_id union all select count(*) from (select * from events where ts<'1992-01-09') e cross join (select 1 from (select * from users where user_id<=20000) where nullable_id is null))",
+    ),
+    (
+        "group_by_to_char",
+        "select to_char(ts,'YYYY-MM') m, sum(amount) from events group by 1 order by 1 limit 10",
+        "select to_char(date_trunc('month',ts),'YYYY-MM') m, sum(amount) from events group by date_trunc('month',ts) order by 1 limit 10",
+    ),
+    (
+        "regexp_replace",
+        "select max(regexp_replace(sku,'-','_')) from events",
+        "select max(replace(sku,'-','_')) from events",
+    ),
+    (
+        "regexp_substr",
+        "select max(regexp_substr(sku,'[^-]+',1,2)) from events",
+        "select max(split_part(sku,'-',2)) from events",
+    ),
+    (
+        "regexp_count",
+        "select sum(regexp_count(email,'@')) from events",
+        "select sum(length(email)-length(replace(email,'@'))) from events",
+    ),
+    (
+        "date_subtraction",
+        "select count(*), sum(amount) from events where '1998-08-05'::date - event_day <= 7",
+        "select count(*), sum(amount) from events where event_day >= '1998-08-05'::date - 7",
+    ),
+    (
+        "rebuilt_date_filter",
+        "select count(*), sum(amount) from events where date_from_parts(year(ts),month(ts),1)='1998-07-01'",
+        "select count(*), sum(amount) from events where date_trunc('month',ts)='1998-07-01'",
+    ),
+    (
+        "rebuilt_date_group",
+        "select date_from_parts(year(ts),month(ts),1) m, count(*) from events group by 1 order by 1 limit 5",
+        "select date_trunc('month',ts)::date m, count(*) from events group by 1 order by 1 limit 5",
+    ),
+    (
+        "rebuilt_date_text",
+        "select to_date(to_char(ts,'YYYY-MM')||'-01') m, count(*) from events group by 1 order by 1 limit 5",
+        "select date_trunc('month',ts)::date m, count(*) from events group by 1 order by 1 limit 5",
+    ),
+    (
+        "array_filter",
+        "select count(*), sum(amount) from events where array_contains(day_str::variant, split('1998-07-01,1998-07-02',','))",
+        "select count(*), sum(amount) from events where day_str in ('1998-07-01','1998-07-02')",
+    ),
+    (
+        "latest_correlated_max",
+        "select count(*),sum(amount) from events e where ts=(select max(ts) from events x where x.user_id=e.user_id)",
+        "select count(*),sum(amount) from (select amount from events qualify rank() over(partition by user_id order by ts desc nulls last)=1)",
+    ),
+    (
+        "share_of_total",
+        "select sum(r) from (select e.amount/t.s r from events e join (select user_id,sum(amount) s from events group by 1) t on t.user_id=e.user_id)",
+        "select sum(r) from (select amount/sum(amount) over(partition by user_id) r from events)",
+    ),
+    (
+        "union_all_same_table",
+        "select user_id%10 k,'small' b,count(*) c from events where amount<50000 group by 1 union all select user_id%10,'mid',count(*) from events where amount>=50000 and amount<200000 group by 1 union all select user_id%10,'big',count(*) from events where amount>=200000 group by 1",
+        "select user_id%10 k,case when amount<50000 then 'small' when amount<200000 then 'mid' else 'big' end b,count(*) c from events where amount is not null group by 1,2",
+    ),
+    (
+        "anti_join_column",
+        "select count(*),max(o.o_comment) from snowflake_sample_data.tpch_sf10.orders o left join snowflake_sample_data.tpch_sf10.lineitem l on l.l_orderkey=o.o_orderkey where l.l_partkey is null",
+        "select count(*),max(o.o_comment) from snowflake_sample_data.tpch_sf10.orders o left join snowflake_sample_data.tpch_sf10.lineitem l on l.l_orderkey=o.o_orderkey where l.l_orderkey is null",
+    ),
+    (
+        "nulls_last",
+        "select * from events order by ts desc limit 10",
+        "select * from events order by ts desc nulls last limit 10",
+    ),
+    (
+        "nested_replace",
+        "select max(replace(replace(replace(replace(email,'@',''),'.',''),'u',''),'s','')) from events",
+        "select max(translate(email,'@.us','')) from events",
+    ),
+    (
+        "json_try_parse",
+        "select count(case when try_parse_json(payload) is not null then parse_json(payload) end) from events",
+        "select count(try_parse_json(payload)) from events",
+    ),
 ]

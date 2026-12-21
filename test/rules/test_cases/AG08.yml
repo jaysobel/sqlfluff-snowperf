@@ -1,0 +1,29 @@
+rule: SnowPerf_AG08
+
+test_fail_two_totals:
+  fail_str: |
+    select t.a, sum(b) over (partition by t.a) as s, count(*) over (partition by t.a) as n from t qualify row_number() over (partition by t.a order by c) = 1
+
+test_pass_other_column:
+  pass_str: |
+    select a, c, sum(b) over (partition by a) as s from t qualify row_number() over (partition by a order by c) = 1
+
+test_pass_star:
+  pass_str: |
+    select *, sum(b) over (partition by a) as s from t qualify row_number() over (partition by a order by c) = 1
+
+test_pass_running_total:
+  pass_str: |
+    select a, sum(b) over (partition by a order by c) as s from t qualify row_number() over (partition by a order by c) = 1
+
+test_pass_other_partition:
+  pass_str: |
+    select a, sum(b) over (partition by d) as s from t qualify row_number() over (partition by a order by c) = 1
+
+test_pass_no_aggregate:
+  pass_str: |
+    select a from t qualify row_number() over (partition by a order by c) = 1
+
+test_pass_second_row:
+  pass_str: |
+    select a, sum(b) over (partition by a) as s from t qualify row_number() over (partition by a order by c) = 2

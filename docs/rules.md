@@ -14,6 +14,9 @@ Snowflake cannot work out from `DATEDIFF(...) <= 7` which micro-partitions
 might match, so it reads all of them. Compare the column with a date
 calculated from the constant side instead.
 
+`CURRENT_DATE - created_on <= 7` has the same problem, and is reported when
+one side is clearly a date.
+
 The fix covers the `day` unit on a single column. It returned the same rows
 for `DATE` and all three `TIMESTAMP` types. Other units are reported only.
 
@@ -109,6 +112,61 @@ SELECT * FROM logs WHERE REGEXP_LIKE(message, '.*timeout.*')
 
 ```sql
 SELECT * FROM logs WHERE CONTAINS(message, 'timeout')
+```
+
+### SnowPerf_PR05
+
+Name: `snowperf.rebuilt_date`. Automatic fix: some cases.
+
+Start of a month or year rebuilt from its parts.
+
+`DATE_FROM_PARTS(YEAR(ts), MONTH(ts), 1)` and `TO_DATE(TO_CHAR(ts, 'YYYY-MM')
+|| '-01')` take a date apart and put it back together. In a filter they also
+prevent partition pruning. `DATE_TRUNC` does neither.
+
+The older `DATEADD(month, DATEDIFF(month, '1970-01-01', ts), '1970-01-01')`
+is reported without a fix.
+
+**Anti-pattern**
+
+```sql
+SELECT DATE_FROM_PARTS(YEAR(created_at), MONTH(created_at), 1) AS month
+FROM orders
+```
+
+**Best practice**
+
+```sql
+SELECT DATE_TRUNC('month', TO_DATE(created_at)) AS month
+FROM orders
+```
+
+### SnowPerf_PR06
+
+Name: `snowperf.array_filter`. Automatic fix: opt-in.
+
+Filter on a list kept in a string or array.
+
+`ARRAY_CONTAINS(col::VARIANT, SPLIT('a,b', ','))` is a common way to pass a
+list as one parameter, but it reads every partition. `col IN ('a', 'b')`
+prunes.
+
+The rewrite covers a literal list, and is only applied when
+`snowperf_unsafe_fixes` is on. If the column is a number, the original never
+matches anything and `IN` does.
+
+**Anti-pattern**
+
+```sql
+SELECT * FROM orders
+WHERE ARRAY_CONTAINS(region::VARIANT, SPLIT('east,west', ','))
+```
+
+**Best practice**
+
+```sql
+SELECT * FROM orders
+WHERE region IN ('east', 'west')
 ```
 
 ## Joins
@@ -240,6 +298,107 @@ FROM orders AS o
 INNER JOIN customers AS c ON o.customer_id = c.customer_id
 ```
 
+### SnowPerf_JN05
+
+Name: `snowperf.join_concat`. Automatic fix: opt-in.
+
+Join on columns glued together with `||` or `CONCAT`.
+
+Snowflake has to build and compare a string for every row. Separate
+equalities compare the original columns, and can prune partitions.
+
+The rewrite is only applied when `snowperf_unsafe_fixes` is on. Joined
+strings can collide, so `'a-' || 'b'` matches `'a' || '-b'` and the separate
+columns do not. The columns must also have matching types.
+
+**Anti-pattern**
+
+```sql
+SELECT o.order_id, s.shipped_at
+FROM orders AS o
+INNER JOIN shipments AS s
+    ON o.region || '-' || o.order_id = s.region || '-' || s.order_id
+```
+
+**Best practice**
+
+```sql
+SELECT o.order_id, s.shipped_at
+FROM orders AS o
+INNER JOIN shipments AS s
+    ON o.region = s.region AND o.order_id = s.order_id
+```
+
+### SnowPerf_JN06
+
+Name: `snowperf.self_join_running_total`. Automatic fix: no.
+
+Running total calculated by joining a table to itself.
+
+Matching every row with all the earlier rows for the same key makes the work
+grow with the square of the rows per key. A window function reads the table
+once. For a rolling total, use a frame such as `RANGE BETWEEN INTERVAL '30
+days' PRECEDING AND CURRENT ROW`.
+
+A `RANGE` frame gives tied rows the same total, as the join does.
+A correlated subquery that does the same thing is reported too.
+
+**Anti-pattern**
+
+```sql
+SELECT a.order_id, SUM(b.amount) AS running_total
+FROM orders AS a
+INNER JOIN orders AS b
+    ON a.user_id = b.user_id AND b.created_at <= a.created_at
+GROUP BY a.order_id
+```
+
+**Best practice**
+
+```sql
+SELECT
+    order_id,
+    SUM(amount) OVER (
+        PARTITION BY user_id ORDER BY created_at
+        RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    ) AS running_total
+FROM orders
+```
+
+### SnowPerf_JN07
+
+Name: `snowperf.asof_join`. Automatic fix: no.
+
+Latest earlier row found with a range join and `ROW_NUMBER`.
+
+The join produces every earlier row for each key, and the window then sorts
+them all to keep one. `ASOF JOIN` finds the closest row directly.
+
+`ASOF JOIN` keeps rows with no match, as a left join does. Results can
+differ when several rows are equally close, because either form may pick any
+of them. The partition key must be unique in the left table.
+
+**Anti-pattern**
+
+```sql
+SELECT t.trade_id, q.price
+FROM trades AS t
+LEFT JOIN quotes AS q
+    ON t.symbol = q.symbol AND q.quoted_at <= t.traded_at
+QUALIFY
+    ROW_NUMBER() OVER (PARTITION BY t.trade_id ORDER BY q.quoted_at DESC) = 1
+```
+
+**Best practice**
+
+```sql
+SELECT t.trade_id, q.price
+FROM trades AS t
+ASOF JOIN quotes AS q
+    MATCH_CONDITION (t.traded_at >= q.quoted_at)
+    ON t.symbol = q.symbol
+```
+
 ## Aggregation
 
 ### SnowPerf_AG01
@@ -306,6 +465,7 @@ Name: `snowperf.array_size_of_array_agg`. Automatic fix: yes.
 
 This builds every array in full only to measure its length. `ARRAY_AGG`
 skips nulls, just as `COUNT` does, so the results are identical.
+`ARRAY_UNIQUE_AGG(x)` is treated as `ARRAY_AGG(DISTINCT x)`.
 
 **Anti-pattern**
 
@@ -398,6 +558,120 @@ SELECT COUNT(DISTINCT session_id) FROM page_views
 SELECT APPROX_COUNT_DISTINCT(session_id) FROM page_views
 ```
 
+### SnowPerf_AG07
+
+Name: `snowperf.max_of_expression`. Automatic fix: opt-in.
+
+`MAX` or `MIN` of a converted column.
+
+Snowflake keeps the minimum and maximum of every column, so it can answer
+`MAX(ts)` without reading any data. `MAX(ts::DATE)` reads the whole
+column. Convert the result instead. This matters most in incremental models,
+where the filter that uses the result then prunes as well.
+
+Only queries on one table with no filter or grouping are reported, because
+others have to read the data anyway. The rewrite is only applied when
+`snowperf_unsafe_fixes` is on. Results can differ if the column is text, or
+a `TIMESTAMP_TZ` with mixed offsets.
+
+**Anti-pattern**
+
+```sql
+SELECT * FROM events
+WHERE created_at >= (SELECT MAX(loaded_at::DATE) FROM daily_events)
+```
+
+**Best practice**
+
+```sql
+SELECT * FROM events
+WHERE created_at >= (SELECT MAX(loaded_at)::DATE FROM daily_events)
+```
+
+### SnowPerf_AG08
+
+Name: `snowperf.window_then_dedupe`. Automatic fix: no.
+
+Window aggregates, then `ROW_NUMBER() = 1` to keep one row per group.
+
+Every row gets the group's total, and then all but one row is thrown away.
+`GROUP BY` computes one row per group from the start. This is the
+`QUALIFY` version of what SnowPerf_AG05 reports for `DISTINCT`.
+
+It is reported only when every selected column is either a partition key or
+an aggregate over the same partition.
+
+**Anti-pattern**
+
+```sql
+SELECT
+    customer_id,
+    SUM(amount) OVER (PARTITION BY customer_id) AS total
+FROM orders
+QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at) = 1
+```
+
+**Best practice**
+
+```sql
+SELECT
+    customer_id,
+    SUM(amount) AS total
+FROM orders
+GROUP BY customer_id
+```
+
+### SnowPerf_AG09
+
+Name: `snowperf.count_distinct_concat`. Automatic fix: opt-in.
+
+`COUNT(DISTINCT a || '-' || b)` to count combinations.
+
+This builds a string for every row. `COUNT(DISTINCT a, b)` compares the
+columns directly, and is also more accurate: joined strings can collide, as
+`'a-' || 'b'` and `'a' || '-b'` do. Both skip rows where any part is null.
+
+Because collisions are now counted correctly, the result can change. The
+rewrite is only applied when `snowperf_unsafe_fixes` is on.
+
+**Anti-pattern**
+
+```sql
+SELECT COUNT(DISTINCT user_id || '-' || order_date) FROM orders
+```
+
+**Best practice**
+
+```sql
+SELECT COUNT(DISTINCT user_id, order_date) FROM orders
+```
+
+### SnowPerf_AG10
+
+Name: `snowperf.aggregate_membership`. Automatic fix: no.
+
+List built only to test whether it contains a value.
+
+`ARRAY_CONTAINS(value, ARRAY_AGG(x))` stores every value of `x` to answer
+a yes or no question. `COUNT_IF(x = value) > 0` keeps only a count. The same
+goes for searching the output of `LISTAGG`.
+
+**Anti-pattern**
+
+```sql
+SELECT user_id, ARRAY_CONTAINS('pro'::VARIANT, ARRAY_AGG(plan)) AS was_pro
+FROM subscriptions
+GROUP BY user_id
+```
+
+**Best practice**
+
+```sql
+SELECT user_id, COUNT_IF(plan = 'pro') > 0 AS was_pro
+FROM subscriptions
+GROUP BY user_id
+```
+
 ## Subqueries and set operations
 
 ### SnowPerf_SQ01
@@ -454,6 +728,77 @@ SELECT 'app' AS source, id FROM app_orders
 SELECT 'web' AS source, id FROM web_orders
 UNION ALL
 SELECT 'app' AS source, id FROM app_orders
+```
+
+### SnowPerf_SQ03
+
+Name: `snowperf.exists_or`. Automatic fix: no.
+
+`EXISTS` whose link to the outer query is inside an `OR`.
+
+Snowflake runs `EXISTS` as a hash join when there is an equality that must
+hold. With `a.id = b.id OR a.email = b.email` there is none, so it compares
+every pair of rows. Write one `EXISTS` per key and join them with `OR`.
+For `NOT EXISTS`, join them with `AND`. The result is the same.
+
+A test on the outer table alone has the same effect. Move it outside, and
+check what should happen when the subquery's table is empty.
+
+**Anti-pattern**
+
+```sql
+SELECT * FROM users AS u
+WHERE EXISTS (
+    SELECT 1 FROM orders AS o
+    WHERE o.user_id = u.user_id OR o.email = u.email
+)
+```
+
+**Best practice**
+
+```sql
+SELECT * FROM users AS u
+WHERE
+    EXISTS (SELECT 1 FROM orders AS o WHERE o.user_id = u.user_id)
+    OR EXISTS (SELECT 1 FROM orders AS o WHERE o.email = u.email)
+```
+
+### SnowPerf_SQ04
+
+Name: `snowperf.repeated_subquery`. Automatic fix: no.
+
+Several correlated subqueries over the same table.
+
+Each one becomes its own scan and join, even when they read the same table
+and match on the same key. Group the table by that key once, and join to it.
+
+`COUNT` gives 0 for a missing key and a left join gives null, so wrap counts
+in `COALESCE(..., 0)`. Conditions that differ between the subqueries can move
+into `COUNT_IF` or `IFF`.
+
+**Anti-pattern**
+
+```sql
+SELECT
+    u.user_id,
+    (SELECT SUM(o.amount) FROM orders AS o WHERE o.user_id = u.user_id) AS paid,
+    (SELECT MAX(o.day) FROM orders AS o WHERE o.user_id = u.user_id) AS last_day
+FROM users AS u
+```
+
+**Best practice**
+
+```sql
+SELECT
+    u.user_id,
+    o.paid,
+    o.last_day
+FROM users AS u
+LEFT JOIN (
+    SELECT user_id, SUM(amount) AS paid, MAX(day) AS last_day
+    FROM orders
+    GROUP BY user_id
+) AS o ON u.user_id = o.user_id
 ```
 
 ## Sorting
@@ -516,6 +861,86 @@ SELECT *
 FROM events
 ORDER BY created_at DESC
 LIMIT 1
+```
+
+### SnowPerf_OB03
+
+Name: `snowperf.global_window_max`. Automatic fix: no.
+
+Whole-table window used to keep the rows with the highest value.
+
+`QUALIFY ts = MAX(ts) OVER ()` and an unpartitioned `RANK() ... = 1` read
+and compare every row. Snowflake can often look up `SELECT MAX(ts)` without
+reading the table, and then reads only the partitions that hold that value.
+
+Repeat any `WHERE` clause inside the subquery. With `RANK` and `DESC`,
+nulls come first, so the original returns the null rows if there are any.
+
+**Anti-pattern**
+
+```sql
+SELECT * FROM snapshots
+QUALIFY RANK() OVER (ORDER BY snapshot_date DESC) = 1
+```
+
+**Best practice**
+
+```sql
+SELECT * FROM snapshots
+WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM snapshots)
+```
+
+### SnowPerf_OB04
+
+Name: `snowperf.limit_by_expression`. Automatic fix: no.
+
+`ORDER BY` a converted column with `LIMIT`.
+
+For `ORDER BY ts DESC LIMIT 10`, Snowflake skips partitions that cannot
+hold any of the top rows. It cannot do that for `ORDER BY ts::DATE`.
+
+Sorting by the column itself gives a valid answer to the same question, but
+may pick different rows among ties, so there is no automatic fix.
+
+**Anti-pattern**
+
+```sql
+SELECT * FROM events ORDER BY created_at::DATE DESC LIMIT 100
+```
+
+**Best practice**
+
+```sql
+SELECT * FROM events ORDER BY created_at DESC LIMIT 100
+```
+
+### SnowPerf_OB05
+
+Name: `snowperf.count_over_limit`. Automatic fix: no.
+
+`COUNT(*) OVER ()` next to `LIMIT`.
+
+This is a common way to show a page of results with a total. The window has
+to hold every row, with every selected column, before `LIMIT` can drop any.
+Counting in a separate subquery reads very little, and lets the main query
+stop early. Repeat any `WHERE` clause in the subquery.
+
+**Anti-pattern**
+
+```sql
+SELECT order_id, amount, COUNT(*) OVER () AS total_rows
+FROM orders
+ORDER BY created_at DESC
+LIMIT 50
+```
+
+**Best practice**
+
+```sql
+SELECT order_id, amount, (SELECT COUNT(*) FROM orders) AS total_rows
+FROM orders
+ORDER BY created_at DESC
+LIMIT 50
 ```
 
 ## Window functions
@@ -649,11 +1074,11 @@ Name: `snowperf.split_part`. Automatic fix: some cases.
 `SPLIT(...)[n]` used to take one part of a string.
 
 `SPLIT` builds an array of every part. `SPLIT_PART` returns just the one
-needed. It counts from 1, not 0.
+needed. It counts from 1, not 0, and `-1` is the last part.
 
-The fix covers `[0]` cast to a string. Later positions are reported only:
-when the part does not exist, the array gives `NULL` and `SPLIT_PART`
-gives an empty string.
+The fix covers `[0]` and `[ARRAY_SIZE(SPLIT(...)) - 1]` cast to a string. Later
+positions are reported only: when the part does not exist, the array gives
+`NULL` and `SPLIT_PART` gives an empty string.
 
 **Anti-pattern**
 
@@ -686,4 +1111,60 @@ SELECT TO_DATE(TO_CHAR(created_at, 'YYYY-MM-DD')) AS day FROM events
 
 ```sql
 SELECT TO_DATE(created_at) AS day FROM events
+```
+
+### SnowPerf_EX06
+
+Name: `snowperf.group_by_formatted_date`. Automatic fix: no.
+
+Grouping by a date formatted as text.
+
+`GROUP BY TO_CHAR(ts, 'YYYY-MM')` formats every row, then compares strings.
+Group by `DATE_TRUNC` and format the result, which formats each group once.
+
+There is no automatic fix, because both the select list and the `GROUP BY`
+have to change together.
+
+**Anti-pattern**
+
+```sql
+SELECT TO_CHAR(created_at, 'YYYY-MM') AS month, SUM(amount) AS total
+FROM orders
+GROUP BY TO_CHAR(created_at, 'YYYY-MM')
+```
+
+**Best practice**
+
+```sql
+SELECT
+    TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month,
+    SUM(amount) AS total
+FROM orders
+GROUP BY DATE_TRUNC('month', created_at)
+```
+
+### SnowPerf_EX07
+
+Name: `snowperf.plain_regex_function`. Automatic fix: some cases.
+
+Regular expression used for a plain replace, split or count.
+
+`REGEXP_REPLACE(x, '-', '_')` runs the regular expression engine to do what
+`REPLACE` does directly. The fix covers patterns with no special characters.
+
+Two others are reported without a fix. `REGEXP_SUBSTR(x, '[^,]+', 1, 2)`
+does the job of `SPLIT_PART(x, ',', 2)`, but they treat missing and empty
+parts differently. `REGEXP_COUNT(x, ',')` can be written as
+`LENGTH(x) - LENGTH(REPLACE(x, ','))`.
+
+**Anti-pattern**
+
+```sql
+SELECT REGEXP_REPLACE(phone, '-', '') AS phone FROM users
+```
+
+**Best practice**
+
+```sql
+SELECT REPLACE(phone, '-', '') AS phone FROM users
 ```

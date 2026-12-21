@@ -10,18 +10,36 @@ from sqlfluff.core.rules.crawlers import SegmentSeekerCrawler
 
 from sqlfluff_snowperf.helpers import (
     ZERO_TESTS,
+    Window,
     cased,
     code,
+    column_name,
+    columns,
     compared_with_literal,
+    comparison,
     delete_with_space_before,
+    enclosing_select,
+    filter_expression,
     func_args,
     func_name,
     has_limit,
+    is_bare_column,
     lex,
+    order_keys,
+    predicates,
+    qualifier,
+    select_elements,
+    source_count,
+    sources,
+    split_boolean,
+    string_value,
     templated,
     text,
     unwrap,
+    visible,
+    window,
 )
+from sqlfluff_snowperf.rules.expressions import date_cast
 
 
 class Rule_SnowPerf_SQ01(BaseRule):
@@ -90,7 +108,7 @@ class Rule_SnowPerf_SQ01(BaseRule):
         if found is None or exists is None:
             return None
         return LintResult(
-            anchor=bracketed,
+            anchor=visible(bracketed),
             fixes=self._fixes(context, parent, bracketed, elements[0], found, exists),
             description="COUNT(*) subquery compared with zero counts every match. "
             f"Use {'EXISTS' if exists else 'NOT EXISTS'} (SELECT 1 ...).",
@@ -166,7 +184,7 @@ class Rule_SnowPerf_SQ02(BaseRule):
         if self._only_membership(context.parent_stack):
             word = cased(context.segment, " ALL")
             return LintResult(
-                anchor=context.segment,
+                anchor=visible(context.segment),
                 fixes=[
                     LintFix.create_after(code(context.segment)[-1], lex(context, word))
                 ],
@@ -174,7 +192,7 @@ class Rule_SnowPerf_SQ02(BaseRule):
                 "Use UNION ALL.",
             )
         return LintResult(
-            anchor=context.segment,
+            anchor=visible(context.segment),
             description="UNION deduplicates every row. Use UNION ALL if duplicates "
             "cannot occur or do not matter, or UNION DISTINCT if they do.",
         )
@@ -272,7 +290,7 @@ class Rule_SnowPerf_OB01(BaseRule):
         if self._order_is_unused(statement, owner):
             fixes = delete_with_space_before(owner, context.segment)
         return LintResult(
-            anchor=context.segment,
+            anchor=visible(context.segment),
             fixes=fixes,
             description="ORDER BY in a CTE or subquery without LIMIT. Snowflake "
             "performs the sort, but the order is not guaranteed in the outer query.",
@@ -360,7 +378,7 @@ class Rule_SnowPerf_OB02(BaseRule):
                 found.op in ("<", "<=") or (found.op, found.literal.raw) == ("=", "1")
             ):
                 return LintResult(
-                    anchor=function,
+                    anchor=visible(function),
                     description="ROW_NUMBER() without PARTITION BY sorts the whole "
                     "table to keep a few rows. Use ORDER BY ... LIMIT.",
                 )
@@ -375,3 +393,374 @@ class Rule_SnowPerf_OB02(BaseRule):
                 "over_clause"
             ):
                 yield function
+
+
+class Rule_SnowPerf_OB03(BaseRule):
+    """Whole-table window used to keep the rows with the highest value.
+
+    ``QUALIFY ts = MAX(ts) OVER ()`` and an unpartitioned ``RANK() ... = 1`` read
+    and compare every row. Snowflake can often look up ``SELECT MAX(ts)`` without
+    reading the table, and then reads only the partitions that hold that value.
+
+    Repeat any ``WHERE`` clause inside the subquery. With ``RANK`` and ``DESC``,
+    nulls come first, so the original returns the null rows if there are any.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT * FROM snapshots
+        QUALIFY RANK() OVER (ORDER BY snapshot_date DESC) = 1
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT * FROM snapshots
+        WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM snapshots)
+    """
+
+    name = "snowperf.global_window_max"
+    groups = ("all", "snowperf", "snowperf.sorting")
+    crawl_behaviour = SegmentSeekerCrawler({"qualify_clause"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        if context.dialect.name != "snowflake":
+            return None
+        select = enclosing_select(context.parent_stack)
+        # Grouped rows do not exist until the query has run.
+        if select is None or select.get_child("groupby_clause"):
+            return None
+        for test in predicates(filter_expression(select, "qualify_clause")):
+            found = comparison(test)
+            if not found or found.op != "=":
+                continue
+            for one, other in (
+                (found.left, found.right),
+                (found.right, found.left),
+            ):
+                side = unwrap(one)
+                over = window(side[0]) if len(side) == 1 else None
+                if over is None or over.partition:
+                    continue
+                if self._keeps_top(side[0], over, other):
+                    return LintResult(
+                        anchor=visible(side[0]),
+                        description="Window over the whole table to keep the rows with "
+                        "the top value. Compare with (SELECT MAX(...)) instead.",
+                    )
+        return None
+
+    @staticmethod
+    def _keeps_top(
+        function: BaseSegment, over: Window, other: list[BaseSegment]
+    ) -> bool:
+        name = func_name(function)
+        if name in {"RANK", "DENSE_RANK"}:
+            keys = over.order
+            return (
+                text(other) == "1" and len(keys) == 1 and bool(columns(keys[0].value))
+            )
+        if name in {"MAX", "MIN"} and not over.order:
+            args = func_args(function).args
+            return is_bare_column(other) and [text(a) for a in args] == [text(other)]
+        return False
+
+
+class Rule_SnowPerf_OB04(BaseRule):
+    """``ORDER BY`` a converted column with ``LIMIT``.
+
+    For ``ORDER BY ts DESC LIMIT 10``, Snowflake skips partitions that cannot
+    hold any of the top rows. It cannot do that for ``ORDER BY ts::DATE``.
+
+    Sorting by the column itself gives a valid answer to the same question, but
+    may pick different rows among ties, so there is no automatic fix.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT * FROM events ORDER BY created_at::DATE DESC LIMIT 100
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT * FROM events ORDER BY created_at DESC LIMIT 100
+    """
+
+    name = "snowperf.limit_by_expression"
+    groups = ("all", "snowperf", "snowperf.sorting")
+    crawl_behaviour = SegmentSeekerCrawler({"orderby_clause"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        select = context.parent_stack[-1] if context.parent_stack else None
+        if context.dialect.name != "snowflake" or select is None:
+            return None
+        if not select.is_type("select_statement") or not has_limit(select):
+            return None
+        # Rows that are grouped or filtered afterwards do not map to partitions.
+        if select.get_child("groupby_clause", "qualify_clause"):
+            return None
+        clause = select.get_child("select_clause")
+        if source_count(select) != 1 or (
+            clause and clause.get_child("select_clause_modifier")
+        ):
+            return None
+        keys = order_keys(context.segment)
+        if not keys or not self._converted(keys[0].value):
+            return None
+        return LintResult(
+            anchor=visible(keys[0].value[0]),
+            description="ORDER BY a converted column with LIMIT reads the whole table. "
+            "Order by the column itself.",
+        )
+
+    @staticmethod
+    def _converted(value: list[BaseSegment]) -> bool:
+        """Is this a conversion that sorts in the same order as its column?"""
+        if len(value) != 1:
+            return False
+        inner = date_cast(value[0])
+        args = func_args(value[0]).args if func_name(value[0]) else []
+        name = func_name(value[0])
+        if name == "DATE_TRUNC" and len(args) == 2:
+            inner = args[1]
+        elif name in {"COALESCE", "NVL", "IFNULL"} and len(args) == 2:
+            inner = args[0] if not columns(args[1]) else None
+        elif name in {"TO_CHAR", "TO_VARCHAR"} and len(args) == 2:
+            style = (string_value(args[1]) or "").upper()
+            inner = args[0] if style.startswith(("YYYY-MM", "YYYYMM")) else None
+        return bool(inner) and is_bare_column(inner or [])
+
+
+class Rule_SnowPerf_OB05(BaseRule):
+    """``COUNT(*) OVER ()`` next to ``LIMIT``.
+
+    This is a common way to show a page of results with a total. The window has
+    to hold every row, with every selected column, before ``LIMIT`` can drop any.
+    Counting in a separate subquery reads very little, and lets the main query
+    stop early. Repeat any ``WHERE`` clause in the subquery.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT order_id, amount, COUNT(*) OVER () AS total_rows
+        FROM orders
+        ORDER BY created_at DESC
+        LIMIT 50
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT order_id, amount, (SELECT COUNT(*) FROM orders) AS total_rows
+        FROM orders
+        ORDER BY created_at DESC
+        LIMIT 50
+    """
+
+    name = "snowperf.count_over_limit"
+    groups = ("all", "snowperf", "snowperf.sorting")
+    crawl_behaviour = SegmentSeekerCrawler({"select_statement"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        select = context.segment
+        if context.dialect.name != "snowflake" or not has_limit(select):
+            return None
+        if select.get_child("groupby_clause", "qualify_clause"):
+            return None
+        for element in select_elements(select):
+            for function in element.recursive_crawl(
+                "function", no_recursive_seg_type="select_statement"
+            ):
+                over = window(function) if func_name(function) == "COUNT" else None
+                if over is None or over.partition or over.order:
+                    continue
+                if func_args(function).distinct or columns([function]):
+                    continue
+                return LintResult(
+                    anchor=visible(function),
+                    description="COUNT(*) OVER () holds every row until LIMIT applies. "
+                    "Count in a separate subquery.",
+                )
+        return None
+
+
+def _outer_columns(segments: list[BaseSegment], inner: set[str]) -> set[bool]:
+    """Whether the columns used are from outside the subquery, inside it, or both."""
+    return {qualifier(c) not in inner for c in columns(segments)}
+
+
+def _correlation(test: list[BaseSegment], inner: set[str]) -> str | None:
+    """A normalised ``inner.x = outer.y`` test, without the inner table's name."""
+    found = comparison(test)
+    if not found or found.op != "=":
+        return None
+    sides = [found.left, found.right]
+    if any(not qualifier(c) for s in sides for c in columns(s)):
+        return None
+    where = [_outer_columns(s, inner) for s in sides]
+    if sorted(map(tuple, where)) != [(False,), (True,)]:
+        return None
+    mine, theirs = sides if where[0] == {False} else sides[::-1]
+    names = " ".join(column_name(c) for c in columns(mine))
+    return f"{names} = {text(theirs)}"
+
+
+class Rule_SnowPerf_SQ03(BaseRule):
+    """``EXISTS`` whose link to the outer query is inside an ``OR``.
+
+    Snowflake runs ``EXISTS`` as a hash join when there is an equality that must
+    hold. With ``a.id = b.id OR a.email = b.email`` there is none, so it compares
+    every pair of rows. Write one ``EXISTS`` per key and join them with ``OR``.
+    For ``NOT EXISTS``, join them with ``AND``. The result is the same.
+
+    A test on the outer table alone has the same effect. Move it outside, and
+    check what should happen when the subquery's table is empty.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT * FROM users AS u
+        WHERE EXISTS (
+            SELECT 1 FROM orders AS o
+            WHERE o.user_id = u.user_id OR o.email = u.email
+        )
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT * FROM users AS u
+        WHERE
+            EXISTS (SELECT 1 FROM orders AS o WHERE o.user_id = u.user_id)
+            OR EXISTS (SELECT 1 FROM orders AS o WHERE o.email = u.email)
+    """
+
+    name = "snowperf.exists_or"
+    groups = ("all", "snowperf", "snowperf.subqueries")
+    crawl_behaviour = SegmentSeekerCrawler({"where_clause"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        if context.dialect.name != "snowflake" or not self._in_exists(context):
+            return None
+        select = context.parent_stack[-1]
+        tables = sources(select)
+        if len(tables) != source_count(select):
+            return None
+        inner = {t.alias for t in tables} | {t.name for t in tables}
+        expression = filter_expression(select, "where_clause")
+        loose = None
+        for conjunct in split_boolean(expression, "AND"):
+            if _correlation(conjunct, inner):
+                return None
+            branches = split_boolean(conjunct, "OR")
+            if len(branches) < 2:
+                continue
+            keys = [
+                {_correlation(t, inner) for t in split_boolean(b, "AND")} - {None}
+                for b in branches
+            ]
+            if set.intersection(*keys):
+                return None
+            others = [b for b, k in zip(branches, keys, strict=True) if not k]
+            if any(keys) and all(_outer_columns(b, inner) == {True} for b in others):
+                loose = conjunct
+        if loose is None:
+            return None
+        return LintResult(
+            anchor=visible(loose[0]),
+            description="EXISTS linked to the outer query only through an OR compares "
+            "every pair of rows. Use one EXISTS per condition.",
+        )
+
+    @staticmethod
+    def _in_exists(context: RuleContext) -> bool:
+        stack = context.parent_stack
+        if not stack or not stack[-1].is_type("select_statement"):
+            return False
+        i = len(stack) - 2
+        while i > 0 and stack[i].is_type("expression"):
+            i -= 1
+        if i <= 0 or not stack[i].is_type("bracketed"):
+            return False
+        siblings = code(stack[i - 1])
+        at = next((n for n, s in enumerate(siblings) if s is stack[i]), 0)
+        return at > 0 and siblings[at - 1].raw_upper == "EXISTS"
+
+
+class Rule_SnowPerf_SQ04(BaseRule):
+    """Several correlated subqueries over the same table.
+
+    Each one becomes its own scan and join, even when they read the same table
+    and match on the same key. Group the table by that key once, and join to it.
+
+    ``COUNT`` gives 0 for a missing key and a left join gives null, so wrap counts
+    in ``COALESCE(..., 0)``. Conditions that differ between the subqueries can move
+    into ``COUNT_IF`` or ``IFF``.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT
+            u.user_id,
+            (SELECT SUM(o.amount) FROM orders AS o WHERE o.user_id = u.user_id) AS paid,
+            (SELECT MAX(o.day) FROM orders AS o WHERE o.user_id = u.user_id) AS last_day
+        FROM users AS u
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT
+            u.user_id,
+            o.paid,
+            o.last_day
+        FROM users AS u
+        LEFT JOIN (
+            SELECT user_id, SUM(amount) AS paid, MAX(day) AS last_day
+            FROM orders
+            GROUP BY user_id
+        ) AS o ON u.user_id = o.user_id
+    """
+
+    name = "snowperf.repeated_subquery"
+    groups = ("all", "snowperf", "snowperf.subqueries")
+    crawl_behaviour = SegmentSeekerCrawler({"select_clause"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        if context.dialect.name != "snowflake":
+            return None
+        seen: dict[tuple[str, frozenset[str]], int] = {}
+        for element in context.segment.get_children("select_clause_element"):
+            for select in element.recursive_crawl(
+                "select_statement", recurse_into=False
+            ):
+                key = self._key(select)
+                if key is None:
+                    continue
+                seen[key] = seen.get(key, 0) + 1
+                if seen[key] == 2:
+                    return LintResult(
+                        anchor=visible(select),
+                        description="Another subquery reads this table with the "
+                        "same key. Group it once and join to the result.",
+                    )
+        return None
+
+    @staticmethod
+    def _key(select: BaseSegment) -> tuple[str, frozenset[str]] | None:
+        kinds = {s.get_type() for s in code(select)}
+        if not kinds <= {"select_clause", "from_clause", "where_clause"}:
+            return None
+        tables = sources(select)
+        if len(tables) != 1 or source_count(select) != 1:
+            return None
+        inner = {tables[0].alias, tables[0].name}
+        where = filter_expression(select, "where_clause")
+        keys = {_correlation(t, inner) for t in split_boolean(where, "AND")} - {None}
+        return (tables[0].name, frozenset(k for k in keys if k)) if keys else None

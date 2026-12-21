@@ -1,0 +1,37 @@
+rule: SnowPerf_SQ03
+
+test_fail_two_keys:
+  fail_str: |
+    select a from t where exists (select 1 from u where u.a = t.a or u.b = t.b)
+
+test_fail_not_exists:
+  fail_str: |
+    select a from t where not exists (select 1 from u as x where x.c = 1 and (x.a = t.a or x.b = t.b))
+
+test_fail_outer_only:
+  fail_str: |
+    select a from t where exists (select 1 from u where u.a = t.a or t.b = 'x')
+
+test_pass_shared_key:
+  pass_str: |
+    select a from t where exists (select 1 from u where u.a = t.a and (u.b = t.b or u.c = t.c))
+
+test_pass_key_in_every_branch:
+  pass_str: |
+    select a from t where exists (select 1 from u where (u.a = t.a and u.b = 1) or (u.a = t.a and u.c = 2))
+
+test_pass_inner_only:
+  pass_str: |
+    select a from t where exists (select 1 from u where u.a = t.a or u.a is null)
+
+test_pass_no_or:
+  pass_str: |
+    select a from t where exists (select 1 from u where u.a = t.a)
+
+test_pass_unqualified:
+  pass_str: |
+    select a from t where exists (select 1 from u where x = a or y = b)
+
+test_pass_not_in_exists:
+  pass_str: |
+    select t.a from t inner join u on t.c = u.c where u.a = t.a or u.b = t.b

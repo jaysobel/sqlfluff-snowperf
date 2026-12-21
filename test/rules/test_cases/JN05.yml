@@ -1,0 +1,39 @@
+rule: SnowPerf_JN05
+
+test_fix_operator:
+  fail_str: |
+    select t.a from t inner join u on t.a || '-' || t.b = u.a || '-' || u.b
+  fix_str: |
+    select t.a from t inner join u on t.a = u.a and t.b = u.b
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fix_keeps_casts:
+  fail_str: |
+    select t.a from t left join u on t.c = u.c and concat(t.a::varchar, t.b) = concat(u.a::varchar, u.d)
+  fix_str: |
+    select t.a from t left join u on t.c = u.c and t.a::varchar = u.a::varchar and t.b = u.d
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_report_only_by_default:
+  fail_str: |
+    select t.a from t inner join u on t.a || t.b = u.a || u.b
+
+test_pass_other_separator:
+  pass_str: |
+    select t.a from t inner join u on t.a || '-' || t.b = u.a || '_' || u.b
+
+test_pass_one_side:
+  pass_str: |
+    select t.a from t inner join u on t.a || '-' || t.b = u.k
+
+test_pass_coalesce:
+  pass_str: |
+    select t.a from t inner join u on coalesce(t.a, '') || t.b = coalesce(u.a, '') || u.b
+
+test_pass_prefix:
+  pass_str: |
+    select t.a from t inner join u on 'x' || t.a = 'x' || u.a

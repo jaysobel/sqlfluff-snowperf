@@ -1,0 +1,37 @@
+rule: SnowPerf_OB03
+
+test_fail_max:
+  fail_str: |
+    select a from t where b = 1 qualify ts = max(ts) over ()
+
+test_fail_max_first:
+  fail_str: |
+    select a from t qualify max(ts) over () = ts
+
+test_fail_dense_rank:
+  fail_str: |
+    select a from t qualify dense_rank() over (order by ts desc nulls last) = 1 and a > 1
+
+test_pass_partitioned:
+  pass_str: |
+    select a from t qualify ts = max(ts) over (partition by a)
+
+test_pass_rank_partitioned:
+  pass_str: |
+    select a from t qualify rank() over (partition by a order by ts desc) = 1
+
+test_pass_top_ten:
+  pass_str: |
+    select a from t qualify rank() over (order by ts desc) <= 10
+
+test_pass_two_keys:
+  pass_str: |
+    select a from t qualify rank() over (order by ts desc, a) = 1
+
+test_pass_grouped:
+  pass_str: |
+    select a, sum(b) as s from t group by a qualify rank() over (order by s desc) = 1
+
+test_pass_other_column:
+  pass_str: |
+    select a from t qualify ts = max(uts) over ()

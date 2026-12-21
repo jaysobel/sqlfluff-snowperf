@@ -47,3 +47,29 @@ test_pass_two_columns:
 test_pass_select_list:
   pass_str: |
     select datediff('day', ts, current_date()) as age from t
+
+test_fix_subtraction:
+  fail_str: |
+    select a from t where current_date() - d <= 7
+  fix_str: |
+    select a from t where d >= current_date() - 7
+
+test_fix_subtraction_column_first:
+  fail_str: |
+    select a from t where d - '2024-01-08'::date > -7
+  fix_str: |
+    select a from t where d > '2024-01-08'::date - 7
+
+test_fix_subtraction_zero:
+  fail_str: |
+    select a from t where 0 = current_date - t.d
+  fix_str: |
+    select a from t where t.d = current_date
+
+test_pass_number_subtraction:
+  pass_str: |
+    select a from t where qty - 5 <= 7
+
+test_pass_two_columns_subtracted:
+  pass_str: |
+    select a from t where ended_on - started_on <= 7

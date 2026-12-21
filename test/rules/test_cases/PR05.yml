@@ -1,0 +1,39 @@
+rule: SnowPerf_PR05
+
+test_fix_month:
+  fail_str: |
+    select a from t where date_from_parts(year(t.ts), month(t.ts), 1) = '2024-01-01'
+  fix_str: |
+    select a from t where date_trunc('month', to_date(t.ts)) = '2024-01-01'
+
+test_fix_year:
+  fail_str: |
+    select DATE_FROM_PARTS(YEAR(ts), 1, 1) from t
+  fix_str: |
+    select DATE_TRUNC('year', TO_DATE(ts)) from t
+
+test_fix_text:
+  fail_str: |
+    select to_date(to_char(ts, 'YYYY-MM') || '-01') from t
+  fix_str: |
+    select date_trunc('month', to_date(ts)) from t
+
+test_report_only_datediff:
+  fail_str: |
+    select dateadd('month', datediff('month', '1970-01-01', ts), '1970-01-01') from t
+
+test_pass_other_column:
+  pass_str: |
+    select date_from_parts(year(ts), month(uts), 1) from t
+
+test_pass_other_day:
+  pass_str: |
+    select date_from_parts(year(ts), month(ts), 15) from t
+
+test_pass_columns:
+  pass_str: |
+    select date_from_parts(y, m, 1) from t
+
+test_pass_age:
+  pass_str: |
+    select dateadd('month', datediff('month', start_date, ts), start_date) from t

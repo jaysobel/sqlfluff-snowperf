@@ -1,0 +1,25 @@
+rule: SnowPerf_AG10
+
+test_fail_array:
+  fail_str: |
+    select a, array_contains('x'::variant, array_agg(distinct b)) from t group by a
+
+test_fail_unique:
+  fail_str: |
+    select a from t group by a having array_contains(1, array_unique_agg(b))
+
+test_fail_listagg:
+  fail_str: |
+    select a from t group by a having contains(listagg(b, ','), 'x')
+
+test_pass_column:
+  pass_str: |
+    select array_contains('x'::variant, tags) from t
+
+test_pass_value_from_group:
+  pass_str: |
+    select array_contains(a::variant, array_agg(b)) from t group by a
+
+test_pass_window:
+  pass_str: |
+    select array_contains('x'::variant, array_agg(b) over (partition by a)) from t

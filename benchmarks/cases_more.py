@@ -215,4 +215,14 @@ CASES = [
         "select count(*) from (select distinct user_id from events)",
         "select count(distinct user_id) from events",
     ),
+    (
+        "s_anti_join",
+        "select e.event_id from events e left join users u on u.user_id = e.user_id where u.user_id is null",
+        "select e.event_id from events e where not exists (select 1 from users u where u.user_id = e.user_id)",
+    ),
+    (
+        "s_like_any",
+        "select event_id from events where email like '%a%' or email like '%b%'",
+        "select event_id from events where email like any ('%a%', '%b%')",
+    ),
 ]

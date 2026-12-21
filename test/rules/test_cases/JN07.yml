@@ -1,0 +1,25 @@
+rule: SnowPerf_JN07
+
+test_fail_reversed:
+  fail_str: |
+    select t.id, u.b from t inner join u on t.a = u.a and t.ts >= u.ts qualify row_number() over (partition by t.id order by u.ts desc) = 1
+
+test_fail_next_row:
+  fail_str: |
+    select t.id, u.b from t left join u on t.a = u.a and u.ts > t.ts qualify row_number() over (partition by t.id order by u.ts) = 1
+
+test_pass_furthest:
+  pass_str: |
+    select t.id, u.b from t left join u on t.a = u.a and u.ts <= t.ts qualify row_number() over (partition by t.id order by u.ts) = 1
+
+test_pass_other_order:
+  pass_str: |
+    select t.id, u.b from t left join u on t.a = u.a and u.ts <= t.ts qualify row_number() over (partition by t.id order by u.score desc) = 1
+
+test_pass_window:
+  pass_str: |
+    select t.id, u.b from t left join u on t.a = u.a and u.ts <= t.ts and u.ts > t.other_ts qualify row_number() over (partition by t.id order by u.ts desc) = 1
+
+test_pass_no_range:
+  pass_str: |
+    select t.id, u.b from t left join u on t.a = u.a qualify row_number() over (partition by t.id order by u.ts desc) = 1

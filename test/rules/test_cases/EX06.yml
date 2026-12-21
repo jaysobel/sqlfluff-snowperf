@@ -1,0 +1,25 @@
+rule: SnowPerf_EX06
+
+test_fail_position:
+  fail_str: |
+    select to_char(ts, 'YYYY-MM') as m, sum(a) from t group by 1
+
+test_fail_alias:
+  fail_str: |
+    select to_varchar(ts, 'yyyy') as y, sum(a) from t group by y
+
+test_fail_all:
+  fail_str: |
+    select to_char(ts, 'YYYY-MM-DD') as d, sum(a) from t group by all
+
+test_pass_month_only:
+  pass_str: |
+    select to_char(ts, 'MM') as m, sum(a) from t group by 1
+
+test_pass_trunc:
+  pass_str: |
+    select to_char(date_trunc('month', ts), 'YYYY-MM') as m, sum(a) from t group by date_trunc('month', ts)
+
+test_pass_not_a_key:
+  pass_str: |
+    select a, max(to_char(ts, 'YYYY-MM')) as m from t group by a

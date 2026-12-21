@@ -1,0 +1,41 @@
+rule: SnowPerf_EX07
+
+test_fix_replace:
+  fail_str: |
+    select regexp_replace(a, '-', '_') from t
+  fix_str: |
+    select replace(a, '-', '_') from t
+
+test_fix_remove:
+  fail_str: |
+    select REGEXP_REPLACE(a, ', ') from t
+  fix_str: |
+    select REPLACE(a, ', ') from t
+
+test_report_only_substr:
+  fail_str: |
+    select regexp_substr(a, '[^,]+', 1, 2) from t
+
+test_report_only_count:
+  fail_str: |
+    select regexp_count(a, ',') from t
+
+test_pass_dot:
+  pass_str: |
+    select regexp_replace(a, '.', '') from t
+
+test_pass_class:
+  pass_str: |
+    select regexp_replace(a, '[0-9]+', '') from t
+
+test_pass_flags:
+  pass_str: |
+    select regexp_replace(a, 'x', 'y', 1, 0, 'i') from t
+
+test_pass_group_reference:
+  pass_str: |
+    select regexp_replace(a, 'x', '\\0y') from t
+
+test_pass_column_pattern:
+  pass_str: |
+    select regexp_replace(a, b, '') from t

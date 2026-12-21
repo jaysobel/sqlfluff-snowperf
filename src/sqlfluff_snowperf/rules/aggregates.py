@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from sqlfluff.core.parser import BaseSegment
 from sqlfluff.core.rules import BaseRule, LintFix, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import SegmentSeekerCrawler
 
@@ -9,16 +10,30 @@ from sqlfluff_snowperf.helpers import (
     ZERO_TESTS,
     cased,
     code,
+    columns,
     compared_with_literal,
+    concat_parts,
+    cte_names,
     delete_with_space_after,
+    enclosing_select,
     func_args,
     func_brackets,
     func_name,
+    is_bare_column,
+    is_literal,
+    keeps_first_row,
     replace,
+    select_elements,
+    source_count,
+    sources,
     templated,
     text,
     unwrap,
+    visible,
+    window,
 )
+from sqlfluff_snowperf.rules.expressions import date_cast
+from sqlfluff_snowperf.rules.pruning import string_cast
 
 GROUPS = ("all", "snowperf", "snowperf.aggregates")
 
@@ -68,7 +83,7 @@ class Rule_SnowPerf_AG01(BaseRule):
             [] if templated(distinct) else delete_with_space_after(bracketed, distinct)
         )
         return LintResult(
-            anchor=function,
+            anchor=visible(function),
             fixes=fixes,
             description="COUNT(DISTINCT ...) compared with zero. "
             "COUNT(...) gives the same answer without deduplicating.",
@@ -141,7 +156,7 @@ class Rule_SnowPerf_AG02(BaseRule):
                 if found.op_segment.raw != op:
                     fixes += operator
         return LintResult(
-            anchor=function,
+            anchor=visible(function),
             fixes=fixes,
             description="COUNT(DISTINCT x) used to test for more than one value. "
             f"MIN(x) {op} MAX(x) avoids deduplicating.",
@@ -153,6 +168,7 @@ class Rule_SnowPerf_AG03(BaseRule):
 
     This builds every array in full only to measure its length. ``ARRAY_AGG``
     skips nulls, just as ``COUNT`` does, so the results are identical.
+    ``ARRAY_UNIQUE_AGG(x)`` is treated as ``ARRAY_AGG(DISTINCT x)``.
 
     **Anti-pattern**
 
@@ -178,15 +194,19 @@ class Rule_SnowPerf_AG03(BaseRule):
             return None
         args = func_args(function).args
         inner = unwrap(args[0]) if len(args) == 1 else []
-        if len(inner) != 1 or func_name(inner[0]) != "ARRAY_AGG":
+        builders = {"ARRAY_AGG", "ARRAY_UNIQUE_AGG"}
+        if len(inner) != 1 or func_name(inner[0]) not in builders:
             return None
         if inner[0].get_child("over_clause"):
             return None
         bracketed = func_brackets(inner[0])
         assert bracketed
+        counted = bracketed.raw
+        if func_name(inner[0]) == "ARRAY_UNIQUE_AGG":
+            counted = f"({cased(function, 'DISTINCT')} {counted[1:].lstrip()}"
         return LintResult(
-            anchor=function,
-            fixes=replace(context, function, cased(function, "COUNT") + bracketed.raw),
+            anchor=visible(function),
+            fixes=replace(context, function, cased(function, "COUNT") + counted),
             description="ARRAY_SIZE(ARRAY_AGG(...)) builds arrays just to count them. "
             "Use COUNT(...).",
         )
@@ -242,7 +262,7 @@ class Rule_SnowPerf_AG04(BaseRule):
         if target is None or "ORDER BY" not in " ".join(target.raw_upper.split()):
             return None
         return LintResult(
-            anchor=function,
+            anchor=visible(function),
             description="Sorted ARRAY_AGG(...)[0] keeps every value to return one. "
             "Use MIN_BY(value, sort_key) or MAX_BY(value, sort_key).",
         )
@@ -307,7 +327,7 @@ class Rule_SnowPerf_AG05(BaseRule):
         if not windows:
             return None
         return LintResult(
-            anchor=modifier,
+            anchor=visible(modifier),
             description=f"DISTINCT over {func_name(windows[0])}(...) OVER "
             "(PARTITION BY ...) computes every row, then removes repeats. "
             "Use GROUP BY.",
@@ -349,7 +369,300 @@ class Rule_SnowPerf_AG06(BaseRule):
         if compared_with_literal(context.parent_stack[-1], function):
             return None
         return LintResult(
-            anchor=function,
+            anchor=visible(function),
             description="Exact COUNT(DISTINCT ...). If an estimate is good enough, "
             "use APPROX_COUNT_DISTINCT(...).",
+        )
+
+
+class Rule_SnowPerf_AG07(BaseRule):
+    """``MAX`` or ``MIN`` of a converted column.
+
+    Snowflake keeps the minimum and maximum of every column, so it can answer
+    ``MAX(ts)`` without reading any data. ``MAX(ts::DATE)`` reads the whole
+    column. Convert the result instead. This matters most in incremental models,
+    where the filter that uses the result then prunes as well.
+
+    Only queries on one table with no filter or grouping are reported, because
+    others have to read the data anyway. The rewrite is only applied when
+    ``snowperf_unsafe_fixes`` is on. Results can differ if the column is text, or
+    a ``TIMESTAMP_TZ`` with mixed offsets.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT * FROM events
+        WHERE created_at >= (SELECT MAX(loaded_at::DATE) FROM daily_events)
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT * FROM events
+        WHERE created_at >= (SELECT MAX(loaded_at)::DATE FROM daily_events)
+    """
+
+    name = "snowperf.max_of_expression"
+    groups = GROUPS
+    config_keywords = ["snowperf_unsafe_fixes"]
+    snowperf_unsafe_fixes: bool
+    crawl_behaviour = SegmentSeekerCrawler({"function"})
+    is_fix_compatible = True
+    # Shifting by months can reorder values, because month ends are clamped.
+    _steady = {"DAY", "WEEK", "HOUR", "MINUTE", "SECOND"}
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        function = context.segment
+        name = func_name(function)
+        if context.dialect.name != "snowflake" or name not in {"MAX", "MIN"}:
+            return None
+        distinct, args = func_args(function)
+        if distinct or len(args) != 1 or function.get_child("over_clause"):
+            return None
+        column = self._converted(args[0])
+        select = enclosing_select(context.parent_stack)
+        if column is None or select is None or not self._from_metadata(select):
+            return None
+        if sources(select)[0].name in cte_names(context.parent_stack[0]):
+            return None
+        fixes = None
+        if self.snowperf_unsafe_fixes:
+            call = f"{function.raw.partition('(')[0]}({column.raw})"
+            # Wrap the column, and keep the conversion around it as written.
+            first, *rest = column.raw_segments
+            raws = [r for s in args[0] for r in s.raw_segments]
+            sql = "".join(call if r is first else r.raw for r in raws if r not in rest)
+            fixes = replace(context, function, sql)
+        return LintResult(
+            anchor=visible(function),
+            fixes=fixes,
+            description=f"{name} of a converted column reads the whole column. "
+            f"Convert the result of {name}(column), which needs no scan.",
+        )
+
+    def _converted(self, segments: list[BaseSegment]) -> BaseSegment | None:
+        """The column inside a conversion that keeps values in order."""
+        segs = unwrap(segments)
+        if len(segs) != 1:
+            return None
+        value = date_cast(segs[0])
+        if value is None:
+            args = func_args(segs[0]).args if func_name(segs[0]) else []
+            if func_name(segs[0]) == "DATE_TRUNC" and len(args) == 2:
+                value = args[1]
+            elif func_name(segs[0]) == "DATEADD" and len(args) == 3:
+                unit = text(args[0]).strip("'").upper()
+                if unit in self._steady and not columns(args[1]):
+                    value = args[2]
+        if not value or not is_bare_column(value):
+            return None
+        return unwrap(value)[0]
+
+    @staticmethod
+    def _from_metadata(select: BaseSegment) -> bool:
+        """Could the plain column version be answered without a scan?"""
+        kinds = {s.get_type() for s in code(select)}
+        if not kinds <= {"select_clause", "from_clause"}:
+            return False
+        if source_count(select) != 1 or len(sources(select)) != 1:
+            return False
+        elements = select_elements(select)
+        inside = [
+            c
+            for e in elements
+            for f in e.recursive_crawl("function")
+            if func_name(f) in {"MAX", "MIN"}
+            for c in columns([f])
+        ]
+        return len(inside) == len(columns(elements)) and "*" not in {
+            e.raw for e in elements
+        }
+
+
+class Rule_SnowPerf_AG08(BaseRule):
+    """Window aggregates, then ``ROW_NUMBER() = 1`` to keep one row per group.
+
+    Every row gets the group's total, and then all but one row is thrown away.
+    ``GROUP BY`` computes one row per group from the start. This is the
+    ``QUALIFY`` version of what SnowPerf_AG05 reports for ``DISTINCT``.
+
+    It is reported only when every selected column is either a partition key or
+    an aggregate over the same partition.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT
+            customer_id,
+            SUM(amount) OVER (PARTITION BY customer_id) AS total
+        FROM orders
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at) = 1
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT
+            customer_id,
+            SUM(amount) AS total
+        FROM orders
+        GROUP BY customer_id
+    """
+
+    name = "snowperf.window_then_dedupe"
+    groups = GROUPS
+    crawl_behaviour = SegmentSeekerCrawler({"select_statement"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        if context.dialect.name != "snowflake":
+            return None
+        function = keeps_first_row(context.segment)
+        kept = window(function) if function else None
+        if not kept or not kept.partition:
+            return None
+        first = None
+        for element in select_elements(context.segment):
+            value = unwrap(code(element)[:1])
+            if len(value) != 1:
+                return None
+            if text(value) in kept.partition:
+                continue
+            over = window(value[0]) if func_name(value[0]) else None
+            if not over or func_name(value[0]) not in _WINDOW_AGGREGATES:
+                return None
+            if over.order or set(over.partition) != set(kept.partition):
+                return None
+            first = first or value[0]
+        if first is None:
+            return None
+        return LintResult(
+            anchor=visible(first),
+            description="Window aggregates computed for every row, then reduced to one "
+            "row per group. Use GROUP BY.",
+        )
+
+
+_WINDOW_AGGREGATES = {
+    "SUM", "COUNT", "MIN", "MAX", "AVG", "MEDIAN", "ANY_VALUE", "COUNT_IF",
+    "STDDEV", "BOOLOR_AGG", "BOOLAND_AGG",
+}  # fmt: skip
+
+
+class Rule_SnowPerf_AG09(BaseRule):
+    """``COUNT(DISTINCT a || '-' || b)`` to count combinations.
+
+    This builds a string for every row. ``COUNT(DISTINCT a, b)`` compares the
+    columns directly, and is also more accurate: joined strings can collide, as
+    ``'a-' || 'b'`` and ``'a' || '-b'`` do. Both skip rows where any part is null.
+
+    Because collisions are now counted correctly, the result can change. The
+    rewrite is only applied when ``snowperf_unsafe_fixes`` is on.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT COUNT(DISTINCT user_id || '-' || order_date) FROM orders
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT COUNT(DISTINCT user_id, order_date) FROM orders
+    """
+
+    name = "snowperf.count_distinct_concat"
+    groups = GROUPS
+    config_keywords = ["snowperf_unsafe_fixes"]
+    snowperf_unsafe_fixes: bool
+    crawl_behaviour = SegmentSeekerCrawler({"function"})
+    is_fix_compatible = True
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        function = context.segment
+        if context.dialect.name != "snowflake" or func_name(function) != "COUNT":
+            return None
+        distinct, args = func_args(function)
+        parts = concat_parts(args[0]) if distinct and len(args) == 1 else None
+        if not parts:
+            return None
+        found = []
+        for part in parts:
+            value = string_cast(part) or part
+            if is_bare_column(value):
+                found.append(unwrap(value)[0].raw)
+            elif not is_literal(part):
+                return None
+        if len(found) < 2:
+            return None
+        fixes = None
+        # A window COUNT(DISTINCT) accepts only one column.
+        if function.get_child("over_clause"):
+            return None
+        if self.snowperf_unsafe_fixes:
+            sql = f"COUNT(DISTINCT {', '.join(found)})"
+            if function.raw.startswith("count"):
+                sql = f"count(distinct {', '.join(found)})"
+            fixes = replace(context, function, sql)
+        return LintResult(
+            anchor=visible(function),
+            fixes=fixes,
+            description="COUNT(DISTINCT ...) of joined strings. "
+            "Count the columns directly: COUNT(DISTINCT a, b).",
+        )
+
+
+class Rule_SnowPerf_AG10(BaseRule):
+    """List built only to test whether it contains a value.
+
+    ``ARRAY_CONTAINS(value, ARRAY_AGG(x))`` stores every value of ``x`` to answer
+    a yes or no question. ``COUNT_IF(x = value) > 0`` keeps only a count. The same
+    goes for searching the output of ``LISTAGG``.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT user_id, ARRAY_CONTAINS('pro'::VARIANT, ARRAY_AGG(plan)) AS was_pro
+        FROM subscriptions
+        GROUP BY user_id
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT user_id, COUNT_IF(plan = 'pro') > 0 AS was_pro
+        FROM subscriptions
+        GROUP BY user_id
+    """
+
+    name = "snowperf.aggregate_membership"
+    groups = GROUPS
+    crawl_behaviour = SegmentSeekerCrawler({"function"})
+    _lists = {
+        "ARRAY_CONTAINS": (1, {"ARRAY_AGG", "ARRAY_UNIQUE_AGG"}),
+        "CONTAINS": (0, {"LISTAGG"}),
+    }
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        function = context.segment
+        name = func_name(function)
+        if context.dialect.name != "snowflake" or name not in self._lists:
+            return None
+        position, builders = self._lists[name]
+        args = func_args(function).args
+        if len(args) != 2:
+            return None
+        built = unwrap(args[position])
+        if len(built) != 1 or func_name(built[0]) not in builders:
+            return None
+        # A value that varies within the group cannot move inside COUNT_IF.
+        if columns(args[1 - position]) or built[0].get_child("over_clause"):
+            return None
+        return LintResult(
+            anchor=visible(function),
+            description=f"{func_name(built[0])}(...) builds a whole list to look for "
+            "one value. Use COUNT_IF(column = value) > 0.",
         )

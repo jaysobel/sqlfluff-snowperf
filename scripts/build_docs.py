@@ -23,8 +23,8 @@ GROUPS = {
 FIXES = {
     **dict.fromkeys(["AG01", "AG03"], "Yes"),
     **dict.fromkeys(["PR01", "PR02", "JN03", "SQ01", "SQ02", "OB01"], "Some cases"),
-    **dict.fromkeys(["EX01", "EX04", "EX05"], "Some cases"),
-    **dict.fromkeys(["AG02", "PR04", "WN01"], "Opt-in"),
+    **dict.fromkeys(["EX01", "EX04", "EX05", "EX07", "PR05"], "Some cases"),
+    **dict.fromkeys(["AG02", "AG07", "AG09", "JN05", "PR04", "PR06", "WN01"], "Opt-in"),
 }
 
 

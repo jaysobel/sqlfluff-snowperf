@@ -1,0 +1,48 @@
+rule: SnowPerf_AG09
+
+test_fix_operator:
+  fail_str: |
+    select count(distinct a || '-' || b) from t
+  fix_str: |
+    select count(distinct a, b) from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fix_casts:
+  fail_str: |
+    select COUNT(DISTINCT t.a::varchar || '-' || t.b::varchar) from t
+  fix_str: |
+    select COUNT(DISTINCT t.a, t.b) from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fix_concat:
+  fail_str: |
+    select count(distinct concat(a, '|', b, '|', c)) from t
+  fix_str: |
+    select count(distinct a, b, c) from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_report_only_by_default:
+  fail_str: |
+    select count(distinct a || b) from t
+
+test_pass_coalesce:
+  pass_str: |
+    select count(distinct coalesce(a, '') || '-' || b) from t
+
+test_pass_one_column:
+  pass_str: |
+    select count(distinct 'x' || a) from t
+
+test_pass_not_distinct:
+  pass_str: |
+    select count(a || b) from t
+
+test_pass_window:
+  pass_str: |
+    select count(distinct a || b) over (partition by c) from t

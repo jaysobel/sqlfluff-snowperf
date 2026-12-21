@@ -51,3 +51,15 @@ test_pass_collate:
 test_pass_is_distinct_from:
   pass_str: |
     select a.x from a inner join b on a.k is distinct from b.k
+
+test_fail_key_or_null:
+  fail_str: |
+    select t.a from t inner join u on u.a = t.a or u.a is null
+
+test_fail_key_or_outer_test:
+  fail_str: |
+    select t.a from t left join u on (u.a = t.a or t.b = 'x') and u.c = 1
+
+test_pass_key_or_null_with_shared_key:
+  pass_str: |
+    select t.a from t inner join u on t.c = u.c and (u.a = t.a or u.a is null)

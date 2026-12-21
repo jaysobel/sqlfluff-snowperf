@@ -21,3 +21,13 @@ test_report_only_other_type:
 test_pass_whole_array:
   pass_str: |
     select split(k, ',') as x from t
+
+test_fix_last:
+  fail_str: |
+    select split(k, ',')[array_size(split(k, ',')) - 1]::varchar as x from t
+  fix_str: |
+    select split_part(k, ',', -1) as x from t
+
+test_pass_size_of_other_split:
+  pass_str: |
+    select split(k, ',')[array_size(split(k, '-')) - 1]::varchar as x from t

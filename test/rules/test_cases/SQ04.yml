@@ -1,0 +1,21 @@
+rule: SnowPerf_SQ04
+
+test_fail_different_aliases:
+  fail_str: |
+    select t.a, (select sum(x.b) from u as x where x.a = t.a) as s, coalesce((select max(y.c) from u as y where t.a = y.a and y.d = 1), 0) as m from t
+
+test_pass_one:
+  pass_str: |
+    select t.a, (select sum(u.b) from u where u.a = t.a) as s from t
+
+test_pass_other_table:
+  pass_str: |
+    select t.a, (select sum(u.b) from u where u.a = t.a) as s, (select sum(v.b) from v where v.a = t.a) as r from t
+
+test_pass_other_key:
+  pass_str: |
+    select t.a, (select max(u.n) from u where u.a = t.a) as s, (select max(u.n) from u where u.a = t.b) as r from t
+
+test_pass_uncorrelated:
+  pass_str: |
+    select (select sum(b) from u) as s, (select max(b) from u) as m

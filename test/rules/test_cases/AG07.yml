@@ -1,0 +1,77 @@
+rule: SnowPerf_AG07
+
+test_fix_cast:
+  fail_str: |
+    select max(ts::date) from t
+  fix_str: |
+    select max(ts)::date from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fix_function:
+  fail_str: |
+    select min(date_trunc('month', t.ts)) as m, count(*) from db.t
+  fix_str: |
+    select date_trunc('month', min(t.ts)) as m, count(*) from db.t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fix_day_shift:
+  fail_str: |
+    select a from t where ts > (select max(dateadd('day', -3, ts)) from u)
+  fix_str: |
+    select a from t where ts > (select dateadd('day', -3, max(ts)) from u)
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_report_only_by_default:
+  fail_str: |
+    select max(ts::date) from t
+
+test_pass_month_shift:
+  pass_str: |
+    select max(dateadd('month', 1, ts)) from t
+
+test_pass_filtered:
+  pass_str: |
+    select max(ts::date) from t where a = 1
+
+test_pass_grouped:
+  pass_str: |
+    select a, max(ts::date) from t group by a
+
+test_pass_join:
+  pass_str: |
+    select max(t.ts::date) from t inner join u on t.a = u.a
+
+test_pass_other_aggregate:
+  pass_str: |
+    select max(ts::date), sum(b) from t
+
+test_pass_format:
+  pass_str: |
+    select max(to_date(d, 'MM/DD/YYYY')) from t
+
+test_pass_cte:
+  pass_str: |
+    with c as (select ts from t where a = 1) select max(ts::date) from c
+
+test_pass_plain:
+  pass_str: |
+    select max(ts)::date from t
+
+test_pass_window:
+  pass_str: |
+    select max(ts::date) over () from t
+
+test_fix_short_name:
+  fail_str: |
+    select max(date_trunc('day', a.d)) from a
+  fix_str: |
+    select date_trunc('day', max(a.d)) from a
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true

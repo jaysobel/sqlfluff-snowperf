@@ -7,17 +7,28 @@ from sqlfluff.core.rules import BaseRule, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import SegmentSeekerCrawler
 
 from sqlfluff_snowperf.helpers import (
+    FLIP,
+    OrderKey,
     code,
+    column_name,
     columns,
     comparison,
+    concat_parts,
+    enclosing_select,
+    filter_expression,
     func_args,
     func_name,
     is_bare_column,
+    keeps_first_row,
     qualifier,
     replace_run,
+    select_elements,
+    sources,
     split_boolean,
     text,
     unwrap,
+    visible,
+    window,
 )
 from sqlfluff_snowperf.rules.pruning import is_json, string_cast
 
@@ -187,7 +198,7 @@ class Rule_SnowPerf_JN01(BaseRule):
         if _keys([condition]) or not _either_or([condition]):
             return None
         return LintResult(
-            anchor=condition,
+            anchor=visible(condition),
             description="Outer join on an OR of different keys compares every pair of "
             "rows. Join once per key and combine the results.",
         )
@@ -242,6 +253,13 @@ class Rule_SnowPerf_JN02(BaseRule):
         # JN03 reports these, with a fix.
         if any(column_list(t) for t in tests):
             return None
+        if any(self._escapes(t) for t in tests):
+            return LintResult(
+                anchor=visible(condition),
+                description="The join key can be bypassed by an OR, so every pair of "
+                "rows is compared. Join on the key, and add the other rows "
+                "with UNION ALL.",
+            )
         # `a.id <> b.id` on its own asks for every pair, so there is no key to add.
         if all(self._is_unequal(t) for t in tests):
             return None
@@ -254,9 +272,18 @@ class Rule_SnowPerf_JN02(BaseRule):
         if not _is_outer(join) and self._keyed_in_where(context):
             return None
         return LintResult(
-            anchor=condition,
+            anchor=visible(condition),
             description="Join has no equality between the tables, so every pair of "
             "rows is compared. Add an equality condition, or consider ASOF JOIN.",
+        )
+
+    @staticmethod
+    def _escapes(test: list[BaseSegment]) -> bool:
+        """Is this a join key OR something that does not compare the tables?"""
+        branches = split_boolean(test, "OR")
+        others = [b for b in branches if not _keys(b)]
+        return 0 < len(others) < len(branches) and all(
+            len({qualifier(c) for c in columns(b)} - {""}) == 1 for b in others
         )
 
     @staticmethod
@@ -326,7 +353,7 @@ class Rule_SnowPerf_JN03(BaseRule):
             if not _is_outer(context.segment):
                 fixes = self._fixes(context, test, *found)
             return LintResult(
-                anchor=unwrap(test)[-1],
+                anchor=visible(unwrap(test)[-1]),
                 fixes=fixes,
                 description="Join on IN (column, column) compares every pair of rows. "
                 "Write it as an OR of equalities.",
@@ -388,10 +415,297 @@ class Rule_SnowPerf_JN04(BaseRule):
                 if value and is_bare_column(value) and not is_json(value):
                     results.append(
                         LintResult(
-                            anchor=side[0],
+                            anchor=visible(side[0]),
                             description="Join key converted to a string. Join on the "
                             "original type, or align the types upstream.",
                         )
                     )
                     break
         return results
+
+
+class Rule_SnowPerf_JN05(BaseRule):
+    """Join on columns glued together with ``||`` or ``CONCAT``.
+
+    Snowflake has to build and compare a string for every row. Separate
+    equalities compare the original columns, and can prune partitions.
+
+    The rewrite is only applied when ``snowperf_unsafe_fixes`` is on. Joined
+    strings can collide, so ``'a-' || 'b'`` matches ``'a' || '-b'`` and the separate
+    columns do not. The columns must also have matching types.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT o.order_id, s.shipped_at
+        FROM orders AS o
+        INNER JOIN shipments AS s
+            ON o.region || '-' || o.order_id = s.region || '-' || s.order_id
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT o.order_id, s.shipped_at
+        FROM orders AS o
+        INNER JOIN shipments AS s
+            ON o.region = s.region AND o.order_id = s.order_id
+    """
+
+    name = "snowperf.join_concat"
+    groups = GROUPS
+    config_keywords = ["snowperf_unsafe_fixes"]
+    snowperf_unsafe_fixes: bool
+    crawl_behaviour = SegmentSeekerCrawler({"join_clause", "merge_statement"})
+    is_fix_compatible = True
+
+    def _eval(self, context: RuleContext) -> list[LintResult] | None:
+        condition = _condition(context.segment)
+        if context.dialect.name != "snowflake" or condition is None:
+            return None
+        results = []
+        for test in split_boolean([condition], "AND"):
+            compared = comparison(test)
+            if not compared or not equality_key(test):
+                continue
+            pairs = self._pairs(compared.left, compared.right)
+            if not pairs:
+                continue
+            fixes = None
+            if self.snowperf_unsafe_fixes:
+                segs = unwrap(test)
+                word = " and " if compared.left[0].raw.islower() else " AND "
+                sql = word.join(f"{a} = {b}" for a, b in pairs)
+                fixes = replace_run(context, context.segment, segs[0], segs[-1], sql)
+            results.append(
+                LintResult(
+                    anchor=visible(compared.left[0]),
+                    fixes=fixes,
+                    description="Join on concatenated columns. "
+                    "Compare each column separately.",
+                )
+            )
+        return results
+
+    @staticmethod
+    def _pairs(
+        left: list[BaseSegment], right: list[BaseSegment]
+    ) -> list[tuple[str, str]] | None:
+        """Matching columns, if both sides are built in the same way."""
+        ours, theirs = concat_parts(left), concat_parts(right)
+        if not ours or not theirs or len(ours) != len(theirs):
+            return None
+        pairs = []
+        for a, b in zip(ours, theirs, strict=True):
+            if is_bare_column(string_cast(a) or a) and is_bare_column(
+                string_cast(b) or b
+            ):
+                pairs.append(
+                    ("".join(s.raw for s in a), "".join(s.raw for s in b)),
+                )
+            elif columns(a) or columns(b) or text(a) != text(b):
+                return None
+        return pairs if len(pairs) > 1 else None
+
+
+def _range(test: list[BaseSegment]) -> tuple[str, str] | None:
+    """Names of the two columns in a ``<`` or ``>`` test between tables."""
+    segs = unwrap(test)
+    compared = comparison(segs)
+    if compared:
+        sides = [compared.left, compared.right]
+        if compared.op not in {"<", "<=", ">", ">="}:
+            return None
+    else:
+        at = next((i for i, s in enumerate(segs) if s.raw_upper == "BETWEEN"), None)
+        if not at:
+            return None
+        sides = [segs[:at], segs[at + 1 :]]
+    if not _links_tables(*sides):
+        return None
+    names = [{column_name(c) for c in columns(side)} for side in sides]
+    if len(names[0]) != 1 or len(names[1]) != 1:
+        return None
+    return names[0].pop(), names[1].pop()
+
+
+def _same_column_tests(tests: list[list[BaseSegment]]) -> bool:
+    """Is there an equality and a range, each between a column and itself?"""
+    equal = ranged = False
+    for test in tests:
+        compared = comparison(test)
+        if compared and compared.op == "=" and equality_key(test):
+            equal |= is_bare_column(compared.left) and is_bare_column(compared.right)
+            names = {column_name(c) for c in columns(test)}
+            if len(names) != 1:
+                return False
+        found = _range(test)
+        ranged |= bool(found and found[0] == found[1])
+    return equal and ranged
+
+
+_TOTALS = {"SUM", "COUNT", "AVG", "MIN", "MAX", "COUNT_IF"}
+
+
+class Rule_SnowPerf_JN06(BaseRule):
+    """Running total calculated by joining a table to itself.
+
+    Matching every row with all the earlier rows for the same key makes the work
+    grow with the square of the rows per key. A window function reads the table
+    once. For a rolling total, use a frame such as ``RANGE BETWEEN INTERVAL '30
+    days' PRECEDING AND CURRENT ROW``.
+
+    A ``RANGE`` frame gives tied rows the same total, as the join does.
+    A correlated subquery that does the same thing is reported too.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT a.order_id, SUM(b.amount) AS running_total
+        FROM orders AS a
+        INNER JOIN orders AS b
+            ON a.user_id = b.user_id AND b.created_at <= a.created_at
+        GROUP BY a.order_id
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT
+            order_id,
+            SUM(amount) OVER (
+                PARTITION BY user_id ORDER BY created_at
+                RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            ) AS running_total
+        FROM orders
+    """
+
+    name = "snowperf.self_join_running_total"
+    groups = GROUPS
+    crawl_behaviour = SegmentSeekerCrawler({"select_statement"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        select = context.segment
+        if context.dialect.name != "snowflake":
+            return None
+        tables = sources(select)
+        anchor = None
+        if len(tables) == 2 and tables[0].name == tables[1].name:
+            anchor = self._joined(select)
+        elif len(tables) == 1:
+            outer = enclosing_select(context.parent_stack)
+            names = {t.name for t in sources(outer)} if outer else set()
+            where = filter_expression(select, "where_clause")
+            if tables[0].name in names and self._totals(select):
+                if _same_column_tests(split_boolean(where, "AND")):
+                    anchor = where[0]
+        if anchor is None:
+            return None
+        return LintResult(
+            anchor=visible(anchor),
+            description="Running total by matching each row with all earlier rows. "
+            "Use a window function.",
+        )
+
+    @staticmethod
+    def _totals(select: BaseSegment) -> list[BaseSegment]:
+        """The aggregates in a select list."""
+        return [
+            f
+            for e in select_elements(select)
+            for f in e.recursive_crawl("function")
+            if func_name(f) in _TOTALS and not f.get_child("over_clause")
+        ]
+
+    def _joined(self, select: BaseSegment) -> BaseSegment | None:
+        group = select.get_child("groupby_clause")
+        source = select.get_child("from_clause")
+        join = next(source.recursive_crawl("join_clause"), None) if source else None
+        condition = _condition(join) if join else None
+        totals = self._totals(select)
+        if not group or not condition or not totals:
+            return None
+        if not _same_column_tests(split_boolean([condition], "AND")):
+            return None
+        # Grouping by both copies means that pairs of rows are the point.
+        inside = {id(c) for c in columns(totals)}
+        kept = [c for c in columns([*select_elements(select), group])]
+        tables = {qualifier(c) for c in kept if id(c) not in inside}
+        totalled = {qualifier(c) for c in columns(totals)}
+        return condition if len(tables) == 1 and not tables & totalled else None
+
+
+class Rule_SnowPerf_JN07(BaseRule):
+    """Latest earlier row found with a range join and ``ROW_NUMBER``.
+
+    The join produces every earlier row for each key, and the window then sorts
+    them all to keep one. ``ASOF JOIN`` finds the closest row directly.
+
+    ``ASOF JOIN`` keeps rows with no match, as a left join does. Results can
+    differ when several rows are equally close, because either form may pick any
+    of them. The partition key must be unique in the left table.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT t.trade_id, q.price
+        FROM trades AS t
+        LEFT JOIN quotes AS q
+            ON t.symbol = q.symbol AND q.quoted_at <= t.traded_at
+        QUALIFY
+            ROW_NUMBER() OVER (PARTITION BY t.trade_id ORDER BY q.quoted_at DESC) = 1
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT t.trade_id, q.price
+        FROM trades AS t
+        ASOF JOIN quotes AS q
+            MATCH_CONDITION (t.traded_at >= q.quoted_at)
+            ON t.symbol = q.symbol
+    """
+
+    name = "snowperf.asof_join"
+    groups = GROUPS
+    crawl_behaviour = SegmentSeekerCrawler({"select_statement"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        select = context.segment
+        if context.dialect.name != "snowflake":
+            return None
+        function = keeps_first_row(select)
+        over = window(function) if function else None
+        if not over or not over.partition or not over.order:
+            return None
+        key = over.order[0]
+        source = select.get_child("from_clause")
+        for join in source.recursive_crawl("join_clause") if source else []:
+            condition = _condition(join)
+            tests = split_boolean([condition], "AND") if condition else []
+            if not any(equality_key(t) for t in tests):
+                continue
+            ranges = [t for t in tests if _range(t)]
+            if len(ranges) == 1 and self._closest(ranges[0], key):
+                return LintResult(
+                    anchor=visible(ranges[0][0]),
+                    description="Range join, then ROW_NUMBER() to keep the closest "
+                    "row. Use ASOF JOIN.",
+                )
+        return None
+
+    @staticmethod
+    def _closest(test: list[BaseSegment], key: OrderKey) -> bool:
+        """Does the sort put the row nearest to the limit first?"""
+        found = comparison(test)
+        if not found or not is_bare_column(key.value):
+            return False
+        op = found.op
+        if text(found.right) == text(key.value):
+            op = FLIP[op]
+        elif text(found.left) != text(key.value):
+            return False
+        return op in ({"<", "<="} if key.descending else {">", ">="})

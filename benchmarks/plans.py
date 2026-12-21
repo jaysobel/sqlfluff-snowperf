@@ -1,4 +1,4 @@
-"""Compare EXPLAIN plans for each pair in cases.py. Uses no warehouse compute.
+"""Compare EXPLAIN plans for every pair of cases. Uses no warehouse compute.
 
 python benchmarks/plans.py CONNECTION DATABASE.SCHEMA [name-filter]
 """
@@ -10,8 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 import snowflake.connector
 from cases import CASES as FIRST
 from cases_more import CASES as MORE
+from timed_cases import CASES as TIMED
 
-CASES = FIRST + MORE
+CASES = FIRST + MORE + [(f"t_{c[0]}", *c[1:]) for c in TIMED]
 conn_name, schema = sys.argv[1:3]
 only = sys.argv[3] if len(sys.argv) > 3 else ""
 con = snowflake.connector.connect(connection_name=conn_name)

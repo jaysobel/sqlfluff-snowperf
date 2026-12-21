@@ -13,3 +13,9 @@ test_report_only_with_comment:
 test_pass_plain_array:
   pass_str: |
     select array_size(tags) as n from t
+
+test_fix_unique:
+  fail_str: |
+    select array_size(array_unique_agg(a)) from t
+  fix_str: |
+    select count(distinct a) from t

@@ -14,13 +14,18 @@ from sqlfluff_snowperf.helpers import (
     code,
     columns,
     func_args,
+    func_brackets,
     func_name,
+    is_bare_column,
     lex,
     replace,
+    select_elements,
+    split_commas,
     string_value,
     templated,
     text,
     unwrap,
+    visible,
 )
 
 GROUPS = ("all", "snowperf", "snowperf.expressions")
@@ -96,7 +101,7 @@ class Rule_SnowPerf_EX01(BaseRule):
         else:
             return None
         return LintResult(
-            anchor=seg,
+            anchor=visible(seg),
             fixes=fixes,
             description="CURRENT_TIMESTAMP reduced to a date stops Snowflake from "
             "reusing stored results. Use CURRENT_DATE().",
@@ -153,7 +158,7 @@ class Rule_SnowPerf_EX02(BaseRule):
             clause = select.get_child("select_clause")
             if clause and self._steps(clause):
                 return LintResult(
-                    anchor=code(cte)[0],
+                    anchor=visible(code(cte)[0]),
                     description="Recursive CTE generates a series one row at a time. "
                     "Use TABLE(GENERATOR(ROWCOUNT => n)).",
                 )
@@ -223,7 +228,7 @@ class Rule_SnowPerf_EX03(BaseRule):
                 runs.append((target, [insert] if target and insert else []))
         return [
             LintResult(
-                anchor=run[0],
+                anchor=visible(run[0]),
                 description=f"{len(run)} single-row INSERTs in a row. "
                 "Combine them into one INSERT with several rows.",
             )
@@ -247,11 +252,11 @@ class Rule_SnowPerf_EX04(BaseRule):
     """``SPLIT(...)[n]`` used to take one part of a string.
 
     ``SPLIT`` builds an array of every part. ``SPLIT_PART`` returns just the one
-    needed. It counts from 1, not 0.
+    needed. It counts from 1, not 0, and ``-1`` is the last part.
 
-    The fix covers ``[0]`` cast to a string. Later positions are reported only:
-    when the part does not exist, the array gives ``NULL`` and ``SPLIT_PART``
-    gives an empty string.
+    The fix covers ``[0]`` and ``[ARRAY_SIZE(SPLIT(...)) - 1]`` cast to a string. Later
+    positions are reported only: when the part does not exist, the array gives
+    ``NULL`` and ``SPLIT_PART`` gives an empty string.
 
     **Anti-pattern**
 
@@ -282,25 +287,42 @@ class Rule_SnowPerf_EX04(BaseRule):
         if not after or not after[0].is_type("array_accessor"):
             return None
         index = re.fullmatch(r"\[\s*(\d+)\s*\]", after[0].raw)
-        if not index:
+        if index:
+            part = int(index[1]) + 1
+        elif self._is_last(after[0], function):
+            part = -1
+        else:
             return None
         fixes = None
         args = func_args(function).args
         if (
             parent.is_type("cast_expression")
-            and index[1] == "0"
+            and part in (1, -1)
             and len(args) == 2
             and [s.raw_upper for s in after[1:-1]] == ["::"]
             and after[-1].raw_upper in _STRING
         ):
             name = cased(function, "SPLIT_PART")
             inner = ", ".join("".join(s.raw for s in a) for a in args)
-            fixes = replace(context, parent, f"{name}({inner}, 1)")
+            fixes = replace(context, parent, f"{name}({inner}, {part})")
         return LintResult(
-            anchor=function,
+            anchor=visible(function),
             fixes=fixes,
             description="SPLIT(...)[n] builds an array to return one part. "
-            f"Use SPLIT_PART(..., {int(index[1]) + 1}).",
+            f"Use SPLIT_PART(..., {part}).",
+        )
+
+    @staticmethod
+    def _is_last(accessor: BaseSegment, split: BaseSegment) -> bool:
+        """Is this ``[ARRAY_SIZE(split) - 1]``, for the same split?"""
+        index = unwrap(code(accessor)[1:-1])
+        if len(index) != 3 or func_name(index[0]) != "ARRAY_SIZE":
+            return False
+        args = func_args(index[0]).args
+        return (
+            [s.raw for s in index[1:]] == ["-", "1"]
+            and len(args) == 1
+            and text(args[0]) == text([split])
         )
 
 
@@ -349,7 +371,7 @@ class Rule_SnowPerf_EX05(BaseRule):
             return None
         source = "".join(s.raw for s in inner[0])
         return LintResult(
-            anchor=seg,
+            anchor=visible(seg),
             fixes=replace(context, seg, f"{cased(value[0], 'TO_DATE')}({source})"),
             description="Timestamp formatted as text and parsed back into a date. "
             "Use TO_DATE(...) directly.",
@@ -411,8 +433,148 @@ class Rule_SnowPerf_WN01(BaseRule):
             frame = " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
             fixes = [LintFix.create_after(order, lex(context, cased(order, frame)))]
         return LintResult(
-            anchor=order,
+            anchor=visible(order),
             fixes=fixes,
             description="Window aggregate uses the default RANGE frame. If the order "
             "is unique, ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW is faster.",
+        )
+
+
+class Rule_SnowPerf_EX06(BaseRule):
+    """Grouping by a date formatted as text.
+
+    ``GROUP BY TO_CHAR(ts, 'YYYY-MM')`` formats every row, then compares strings.
+    Group by ``DATE_TRUNC`` and format the result, which formats each group once.
+
+    There is no automatic fix, because both the select list and the ``GROUP BY``
+    have to change together.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT TO_CHAR(created_at, 'YYYY-MM') AS month, SUM(amount) AS total
+        FROM orders
+        GROUP BY TO_CHAR(created_at, 'YYYY-MM')
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT
+            TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') AS month,
+            SUM(amount) AS total
+        FROM orders
+        GROUP BY DATE_TRUNC('month', created_at)
+    """
+
+    name = "snowperf.group_by_formatted_date"
+    groups = GROUPS
+    crawl_behaviour = SegmentSeekerCrawler({"groupby_clause"})
+    # Formats that name exactly one period. 'MM' alone would mix years.
+    _styles = {
+        "YYYY-MM-DD": "day",
+        "YYYYMMDD": "day",
+        "YYYY-MM": "month",
+        "YYYYMM": "month",
+        "YYYY": "year",
+    }
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        select = context.parent_stack[-1] if context.parent_stack else None
+        if context.dialect.name != "snowflake" or select is None:
+            return None
+        elements = [code(e) for e in select_elements(select)]
+        keys = split_commas(code(context.segment)[2:])
+        if [text(k) for k in keys] == ["ALL"]:
+            keys = [e[:1] for e in elements]
+        for key in keys:
+            value = unwrap(key)
+            name = text(value)
+            if name.isdigit() and 0 < int(name) <= len(elements):
+                value = unwrap(elements[int(name) - 1][:1])
+            elif is_bare_column(value):
+                named = [
+                    e
+                    for e in elements
+                    if e[-1].is_type("alias_expression")
+                    and code(e[-1])[-1].raw_upper == name
+                ]
+                value = unwrap(named[0][:1]) if named else value
+            unit = self._unit(value)
+            if unit:
+                return LintResult(
+                    anchor=visible(key[0]),
+                    description="Grouping by a formatted date formats every row. "
+                    f"Group by DATE_TRUNC('{unit}', ...) and format the result.",
+                )
+        return None
+
+    def _unit(self, value: list[BaseSegment]) -> str | None:
+        if len(value) != 1 or func_name(value[0]) not in {"TO_CHAR", "TO_VARCHAR"}:
+            return None
+        args = func_args(value[0]).args
+        if len(args) != 2 or not is_bare_column(args[0]):
+            return None
+        return self._styles.get((string_value(args[1]) or "").upper())
+
+
+class Rule_SnowPerf_EX07(BaseRule):
+    """Regular expression used for a plain replace, split or count.
+
+    ``REGEXP_REPLACE(x, '-', '_')`` runs the regular expression engine to do what
+    ``REPLACE`` does directly. The fix covers patterns with no special characters.
+
+    Two others are reported without a fix. ``REGEXP_SUBSTR(x, '[^,]+', 1, 2)``
+    does the job of ``SPLIT_PART(x, ',', 2)``, but they treat missing and empty
+    parts differently. ``REGEXP_COUNT(x, ',')`` can be written as
+    ``LENGTH(x) - LENGTH(REPLACE(x, ','))``.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT REGEXP_REPLACE(phone, '-', '') AS phone FROM users
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT REPLACE(phone, '-', '') AS phone FROM users
+    """
+
+    name = "snowperf.plain_regex_function"
+    groups = GROUPS
+    crawl_behaviour = SegmentSeekerCrawler({"function"})
+    is_fix_compatible = True
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        function = context.segment
+        name = func_name(function)
+        if context.dialect.name != "snowflake" or not name.startswith("REGEXP_"):
+            return None
+        args = func_args(function).args
+        pattern = string_value(args[1]) if len(args) > 1 else None
+        if not pattern:
+            return None
+        plain = re.fullmatch(r"[\w \-,:;/@#%&=<>!~\"]+", pattern)
+        fixes = None
+        if name == "REGEXP_REPLACE" and plain and len(args) in (2, 3):
+            if len(args) == 3 and string_value(args[2]) is None:
+                return None
+            use = "REPLACE"
+            bracketed = func_brackets(function)
+            assert bracketed
+            fixes = replace(context, function, cased(function, use) + bracketed.raw)
+        elif name == "REGEXP_COUNT" and plain and len(args) == 2 and len(pattern) == 1:
+            use = "LENGTH and REPLACE"
+        elif name == "REGEXP_SUBSTR" and re.fullmatch(r"\[\^[^\]]\][+*]", pattern):
+            use = "SPLIT_PART"
+        else:
+            return None
+        return LintResult(
+            anchor=visible(function),
+            fixes=fixes,
+            description=f"{name} with a plain pattern runs the regular expression "
+            f"engine. Use {use}.",
         )

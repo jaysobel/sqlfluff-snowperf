@@ -53,6 +53,14 @@ def queries():
                 )
         yield f"select to_date(to_char({ts}, 'YYYY-MM-DD')) as x from v"
         yield f"select to_date(to_char({ts}, 'YYYYMMDD'), 'YYYYMMDD') as x from v"
+        yield f"select date_from_parts(year({ts}), month({ts}), 1) as x from v"
+        yield f"select date_from_parts(year({ts}), 1, 1) as x from v"
+        yield f"select to_date(to_char({ts}, 'YYYY-MM') || '-01') as x from v"
+    for op in OPS:
+        for n in (-7, 0, 1):
+            yield f"select id, grp from v where '2024-01-01'::date - d {op} {n}"
+            yield f"select id, grp from v where d - '2024-01-01'::date {op} {n}"
+            yield f"select id, grp from v where {n} {op} '2024-01-01'::date - d"
     for test in ("> 0", ">= 1", "= 0", "< 1", "<> 0"):
         yield f"select grp, count(distinct id) {test} as x from v group by grp"
         yield f"select grp, count(distinct id, txt) {test} as x from v group by grp"
@@ -62,11 +70,15 @@ def queries():
         )
     yield "select grp, array_size(array_agg(id)) as x from v group by grp"
     yield "select grp, array_size(array_agg(distinct id)) as x from v group by grp"
+    yield "select grp, array_size(array_unique_agg(id)) as x from v group by grp"
+    for args in ("'-', '_'", "'-', ''", "'-'", "'x-', 'x'"):
+        yield f"select regexp_replace(txt, {args}) as x from v"
     yield "select id from v where id in (select id from w union select alt from w)"
     yield "select id from v where id not in (select id from w union select 5 as id)"
     yield "select grp, sum(id) as x from (select * from v order by d) as q group by grp"
     yield "select v.id, w.alt from v inner join w on v.id in (w.id, w.alt)"
     yield "select split(txt, '-')[0]::varchar as x from v"
+    yield "select split(txt, '-')[array_size(split(txt, '-')) - 1]::varchar as x from v"
     yield "select current_timestamp()::date as x, to_date(getdate()) as y"
 
 
