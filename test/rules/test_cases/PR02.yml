@@ -26,9 +26,11 @@ test_report_only_cast:
   fail_str: |
     select a from t where id::varchar in ('1', '2')
 
-test_report_only_date_key:
+test_fail_date_key:
   fail_str: |
     select a from t where to_number(to_char(ts, 'YYYYMMDD')) = 20240131
+  fix_str: |
+    select a from t where to_date(ts) = '2024-01-31'
 
 test_report_only_like:
   fail_str: |
@@ -45,3 +47,19 @@ test_pass_other_cast:
 test_pass_two_columns:
   pass_str: |
     select a from t where x::varchar = y
+
+test_fail_number_cast:
+  fail_str: |
+    select a from t where to_char(ts, 'YYYYMMDD')::int >= 20240115
+  fix_str: |
+    select a from t where to_date(ts) >= '2024-01-15'
+
+test_fail_to_number_year:
+  fail_str: |
+    select a from t where to_number(to_char(ts, 'YYYY')) = 2024
+  fix_str: |
+    select a from t where year(ts) = 2024
+
+test_fail_number_out_of_range:
+  fail_str: |
+    select a from t where to_char(ts, 'YYYYMMDD')::int >= 20240000

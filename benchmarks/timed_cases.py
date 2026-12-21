@@ -367,4 +367,79 @@ CASES = [
         "select count(case when try_parse_json(payload) is not null then parse_json(payload) end) from events",
         "select count(try_parse_json(payload)) from events",
     ),
+    (
+        "first_row_keys",
+        "select count(*) from (select user_id from events qualify row_number() over (partition by user_id order by ts)=1)",
+        "select count(*) from (select distinct user_id from events)",
+    ),
+    (
+        "first_row_min",
+        "select count(*), max(ts) from (select user_id, ts from events qualify row_number() over (partition by user_id order by ts)=1)",
+        "select count(*), max(ts) from (select user_id, min(ts) ts from events group by user_id)",
+    ),
+    (
+        "count_distinct_array",
+        "select count(distinct array_construct(user_id, event_day)) from events",
+        "select count(distinct hash(user_id, event_day)) from events",
+    ),
+    (
+        "many_distinct_4",
+        "select count(distinct case when mod(event_id,4)=0 then user_id end) c0, count(distinct case when mod(event_id,4)=1 then user_id end) c1, count(distinct case when mod(event_id,4)=2 then user_id end) c2, count(distinct case when mod(event_id,4)=3 then user_id end) c3 from events",
+        "select count_if(m=0 and user_id is not null) c0, count_if(m=1 and user_id is not null) c1, count_if(m=2 and user_id is not null) c2, count_if(m=3 and user_id is not null) c3 from (select distinct mod(event_id,4) m, user_id from events)",
+    ),
+    (
+        "many_distinct_8",
+        "select count(distinct case when mod(event_id,8)=0 then user_id end) c0, count(distinct case when mod(event_id,8)=1 then user_id end) c1, count(distinct case when mod(event_id,8)=2 then user_id end) c2, count(distinct case when mod(event_id,8)=3 then user_id end) c3, count(distinct case when mod(event_id,8)=4 then user_id end) c4, count(distinct case when mod(event_id,8)=5 then user_id end) c5, count(distinct case when mod(event_id,8)=6 then user_id end) c6, count(distinct case when mod(event_id,8)=7 then user_id end) c7 from events",
+        "select count_if(m=0 and user_id is not null) c0, count_if(m=1 and user_id is not null) c1, count_if(m=2 and user_id is not null) c2, count_if(m=3 and user_id is not null) c3, count_if(m=4 and user_id is not null) c4, count_if(m=5 and user_id is not null) c5, count_if(m=6 and user_id is not null) c6, count_if(m=7 and user_id is not null) c7 from (select distinct mod(event_id,8) m, user_id from events)",
+    ),
+    (
+        "row_number_own_key",
+        "select count(*), sum(amount) from (select user_id, amount from events qualify row_number() over (partition by user_id order by user_id)=1)",
+        "select count(*), sum(amount) from (select user_id, any_value(amount) amount from events group by user_id)",
+    ),
+    (
+        "date_through_text",
+        "select count(distinct ts::varchar::date) from events",
+        "select count(distinct ts::date) from events",
+    ),
+    (
+        "array_size_split_len",
+        "select sum(array_size(split(day_str,'-'))) from events",
+        "select sum(length(day_str)-length(replace(day_str,'-',''))+1) from events",
+    ),
+    (
+        "view_order_by",
+        "select sum(amount) from (select * from events order by user_id)",
+        "select sum(amount) from (select * from events)",
+    ),
+    (
+        "many_distinct_4",
+        "select count(distinct case when mod(event_id,4)=0 then user_id end) c0, count(distinct case when mod(event_id,4)=1 then user_id end) c1, count(distinct case when mod(event_id,4)=2 then user_id end) c2, count(distinct case when mod(event_id,4)=3 then user_id end) c3 from events",
+        "select count_if(m=0 and user_id is not null) c0, count_if(m=1 and user_id is not null) c1, count_if(m=2 and user_id is not null) c2, count_if(m=3 and user_id is not null) c3 from (select distinct mod(event_id,4) m, user_id from events)",
+    ),
+    (
+        "many_distinct_8",
+        "select count(distinct case when mod(event_id,8)=0 then user_id end) c0, count(distinct case when mod(event_id,8)=1 then user_id end) c1, count(distinct case when mod(event_id,8)=2 then user_id end) c2, count(distinct case when mod(event_id,8)=3 then user_id end) c3, count(distinct case when mod(event_id,8)=4 then user_id end) c4, count(distinct case when mod(event_id,8)=5 then user_id end) c5, count(distinct case when mod(event_id,8)=6 then user_id end) c6, count(distinct case when mod(event_id,8)=7 then user_id end) c7 from events",
+        "select count_if(m=0 and user_id is not null) c0, count_if(m=1 and user_id is not null) c1, count_if(m=2 and user_id is not null) c2, count_if(m=3 and user_id is not null) c3, count_if(m=4 and user_id is not null) c4, count_if(m=5 and user_id is not null) c5, count_if(m=6 and user_id is not null) c6, count_if(m=7 and user_id is not null) c7 from (select distinct mod(event_id,8) m, user_id from events)",
+    ),
+    (
+        "row_number_own_key",
+        "select count(*), sum(amount) from (select user_id, amount from events qualify row_number() over (partition by user_id order by user_id)=1)",
+        "select count(*), sum(amount) from (select user_id, any_value(amount) amount from events group by user_id)",
+    ),
+    (
+        "date_through_text",
+        "select count(distinct ts::varchar::date) from events",
+        "select count(distinct ts::date) from events",
+    ),
+    (
+        "array_size_split_len",
+        "select sum(array_size(split(day_str,'-'))) from events",
+        "select sum(length(day_str)-length(replace(day_str,'-',''))+1) from events",
+    ),
+    (
+        "view_order_by",
+        "select sum(amount) from (select * from events order by user_id)",
+        "select sum(amount) from (select * from events)",
+    ),
 ]

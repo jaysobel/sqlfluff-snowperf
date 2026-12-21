@@ -6,6 +6,7 @@ from sqlfluff.core.parser import BaseSegment
 from sqlfluff.core.rules import BaseRule, LintFix, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import SegmentSeekerCrawler
 
+from sqlfluff_snowperf.guard import guard_fixes, stable_source
 from sqlfluff_snowperf.helpers import (
     ZERO_TESTS,
     cased,
@@ -15,6 +16,7 @@ from sqlfluff_snowperf.helpers import (
     concat_parts,
     cte_names,
     delete_with_space_after,
+    delete_with_space_before,
     enclosing_select,
     func_args,
     func_brackets,
@@ -22,6 +24,7 @@ from sqlfluff_snowperf.helpers import (
     is_bare_column,
     is_literal,
     keeps_first_row,
+    lex,
     replace,
     select_elements,
     source_count,
@@ -67,6 +70,7 @@ class Rule_SnowPerf_AG01(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"function"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         function = context.segment
         if context.dialect.name != "snowflake" or func_name(function) != "COUNT":
@@ -79,9 +83,19 @@ class Rule_SnowPerf_AG01(BaseRule):
             return None
         bracketed = func_brackets(function)
         assert bracketed
-        fixes = (
-            [] if templated(distinct) else delete_with_space_after(bracketed, distinct)
-        )
+        fixes = None
+        # `> {% if strict %}5{% else %}0{% endif %}` is not always a test for zero.
+        siblings = context.parent_stack[-1].segments
+        ends = [
+            n for n, s in enumerate(siblings) if s is function or s is found.literal
+        ]
+        compared = siblings[ends[0] : ends[-1] + 1]
+        if (
+            not templated(distinct)
+            and not any(s.is_type("placeholder") for s in compared)
+            and stable_source(context, [function, found.literal])
+        ):
+            fixes = delete_with_space_after(bracketed, distinct)
         return LintResult(
             anchor=visible(function),
             fixes=fixes,
@@ -126,6 +140,7 @@ class Rule_SnowPerf_AG02(BaseRule):
     is_fix_compatible = True
     _operators = {(">", "1"): "<>", (">=", "2"): "<>", ("=", "1"): "="}
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         function = context.segment
         if context.dialect.name != "snowflake" or func_name(function) != "COUNT":
@@ -167,8 +182,12 @@ class Rule_SnowPerf_AG03(BaseRule):
     """``ARRAY_SIZE(ARRAY_AGG(x))`` used to count.
 
     This builds every array in full only to measure its length. ``ARRAY_AGG``
-    skips nulls, just as ``COUNT`` does, so the results are identical.
-    ``ARRAY_UNIQUE_AGG(x)`` is treated as ``ARRAY_AGG(DISTINCT x)``.
+    skips nulls, just as ``COUNT`` does. ``ARRAY_UNIQUE_AGG(x)`` is treated as
+    ``ARRAY_AGG(DISTINCT x)``.
+
+    The two differ for a ``VARIANT`` holding a JSON ``null``, which only
+    ``ARRAY_AGG`` counts. The rewrite is therefore only applied when
+    ``snowperf_unsafe_fixes`` is on.
 
     **Anti-pattern**
 
@@ -185,9 +204,12 @@ class Rule_SnowPerf_AG03(BaseRule):
 
     name = "snowperf.array_size_of_array_agg"
     groups = GROUPS
+    config_keywords = ["snowperf_unsafe_fixes"]
+    snowperf_unsafe_fixes: bool
     crawl_behaviour = SegmentSeekerCrawler({"function"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         function = context.segment
         if context.dialect.name != "snowflake" or func_name(function) != "ARRAY_SIZE":
@@ -204,9 +226,12 @@ class Rule_SnowPerf_AG03(BaseRule):
         counted = bracketed.raw
         if func_name(inner[0]) == "ARRAY_UNIQUE_AGG":
             counted = f"({cased(function, 'DISTINCT')} {counted[1:].lstrip()}"
+        fixes = None
+        if self.snowperf_unsafe_fixes:
+            fixes = replace(context, function, cased(function, "COUNT") + counted)
         return LintResult(
             anchor=visible(function),
-            fixes=replace(context, function, cased(function, "COUNT") + counted),
+            fixes=fixes,
             description="ARRAY_SIZE(ARRAY_AGG(...)) builds arrays just to count them. "
             "Use COUNT(...).",
         )
@@ -412,6 +437,7 @@ class Rule_SnowPerf_AG07(BaseRule):
     # Shifting by months can reorder values, because month ends are clamped.
     _steady = {"DAY", "WEEK", "HOUR", "MINUTE", "SECOND"}
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         function = context.segment
         name = func_name(function)
@@ -557,6 +583,10 @@ class Rule_SnowPerf_AG09(BaseRule):
     columns directly, and is also more accurate: joined strings can collide, as
     ``'a-' || 'b'`` and ``'a' || '-b'`` do. Both skip rows where any part is null.
 
+    ``COUNT(DISTINCT ARRAY_CONSTRUCT(a, b))`` is slow for the same reason. It does
+    count rows with a null part, so it is rewritten to ``COUNT(DISTINCT HASH(a, b))``,
+    which counts them too. Two combinations can in theory share a 64-bit hash.
+
     Because collisions are now counted correctly, the result can change. The
     rewrite is only applied when ``snowperf_unsafe_fixes`` is on.
 
@@ -580,11 +610,16 @@ class Rule_SnowPerf_AG09(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"function"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         function = context.segment
         if context.dialect.name != "snowflake" or func_name(function) != "COUNT":
             return None
         distinct, args = func_args(function)
+        if distinct and len(args) == 1:
+            built = self._array(args[0])
+            if built is not None:
+                return self._report_array(context, built)
         parts = concat_parts(args[0]) if distinct and len(args) == 1 else None
         if not parts:
             return None
@@ -611,6 +646,29 @@ class Rule_SnowPerf_AG09(BaseRule):
             fixes=fixes,
             description="COUNT(DISTINCT ...) of joined strings. "
             "Count the columns directly: COUNT(DISTINCT a, b).",
+        )
+
+    @staticmethod
+    def _array(segments: list[BaseSegment]) -> BaseSegment | None:
+        """The ARRAY_CONSTRUCT being counted, on its own or as a result of IFF."""
+        value = unwrap(segments)
+        if len(value) == 1 and func_name(value[0]) == "IFF":
+            args = func_args(value[0]).args
+            value = unwrap(args[1]) if len(args) == 3 else []
+        if len(value) != 1 or func_name(value[0]) != "ARRAY_CONSTRUCT":
+            return None
+        return value[0] if len(func_args(value[0]).args) > 1 else None
+
+    def _report_array(self, context: RuleContext, built: BaseSegment) -> LintResult:
+        fixes = None
+        if self.snowperf_unsafe_fixes:
+            inside = built.raw.partition("(")[2]
+            fixes = replace(context, built, cased(built, "HASH") + "(" + inside)
+        return LintResult(
+            anchor=visible(built),
+            fixes=fixes,
+            description="COUNT(DISTINCT ...) of an array built for every row. Count "
+            "HASH(a, b), or the columns directly if none of them can be null.",
         )
 
 
@@ -665,4 +723,199 @@ class Rule_SnowPerf_AG10(BaseRule):
             anchor=visible(function),
             description=f"{func_name(built[0])}(...) builds a whole list to look for "
             "one value. Use COUNT_IF(column = value) > 0.",
+        )
+
+
+class Rule_SnowPerf_AG11(BaseRule):
+    """``ROW_NUMBER() = 1`` that only keeps what the window is grouped by.
+
+    When the query keeps nothing but the partition keys, it does not matter which
+    row comes first. ``SELECT DISTINCT`` gives the same rows without numbering and
+    sorting them.
+
+    The same goes for keeping the keys and the column that the window is sorted
+    by. That is ``MIN`` or ``MAX`` with ``GROUP BY``.
+
+    ``ORDER BY ts DESC`` puts nulls first, so the original returns null for a
+    group with any null ``ts``, while ``MAX(ts)`` skips them. That one rewrite is
+    only applied when ``snowperf_unsafe_fixes`` is on. The others are exact.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT customer_id
+        FROM orders
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at) = 1
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT DISTINCT customer_id
+        FROM orders
+    """
+
+    name = "snowperf.first_row_of_keys"
+    groups = GROUPS
+    config_keywords = ["snowperf_unsafe_fixes"]
+    snowperf_unsafe_fixes: bool
+    crawl_behaviour = SegmentSeekerCrawler({"select_statement"})
+    is_fix_compatible = True
+
+    @guard_fixes
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        select = context.segment
+        function = keeps_first_row(select)
+        qualify = select.get_child("qualify_clause")
+        if context.dialect.name != "snowflake" or not function or not qualify:
+            return None
+        kept = window(function)
+        if not kept or not kept.partition:
+            return None
+        if select.get_child("groupby_clause", "having_clause"):
+            return None
+        keys, sorted_by = set(), []
+        for element in select_elements(select):
+            value = unwrap(code(element)[:1])
+            if len(value) != 1 or not value[0].is_type("column_reference"):
+                return None
+            if text(value) in kept.partition:
+                keys.add(text(value))
+            elif kept.order and text(value) == text(kept.order[0].value):
+                sorted_by.append(value[0])
+            else:
+                return None
+        if keys != set(kept.partition):
+            return None
+        anchor = visible(function)
+        if not sorted_by:
+            return LintResult(
+                anchor=anchor,
+                fixes=self._distinct(context, qualify),
+                description="ROW_NUMBER() = 1 keeps only the columns it is "
+                "partitioned by. Use SELECT DISTINCT.",
+            )
+        first = kept.order[0]
+        name = "MAX" if first.descending else "MIN"
+        exact = not first.nulls_first
+        fixes = None
+        if exact or self.snowperf_unsafe_fixes:
+            fixes = self._group(context, qualify, sorted_by, name, kept.partition)
+        note = "" if exact else f" {name} skips nulls, which sort first here."
+        return LintResult(
+            anchor=anchor,
+            fixes=fixes,
+            description="ROW_NUMBER() = 1 keeps only the partition and sort columns. "
+            f"Use {name}(...) with GROUP BY.{note}",
+        )
+
+    @staticmethod
+    def _editable(select: BaseSegment) -> bool:
+        clause = select.get_child("select_clause")
+        return bool(
+            clause
+            and not clause.get_child("select_clause_modifier")
+            and not select.get_child("orderby_clause", "limit_clause")
+        )
+
+    def _distinct(
+        self, context: RuleContext, qualify: BaseSegment
+    ) -> list[LintFix] | None:
+        select = context.segment
+        clause = select.get_child("select_clause")
+        if clause is None or not self._editable(select):
+            return None
+        removed = delete_with_space_before(select, qualify)
+        word = code(clause)[0]
+        return removed and [
+            LintFix.create_after(word, lex(context, cased(word, " DISTINCT"))),
+            *removed,
+        ]
+
+    def _group(
+        self,
+        context: RuleContext,
+        qualify: BaseSegment,
+        sorted_by: list[BaseSegment],
+        name: str,
+        partition: list[str],
+    ) -> list[LintFix] | None:
+        select = context.segment
+        if not self._editable(select) or len(sorted_by) != 1:
+            return None
+        keys = {
+            text([c]): c.raw
+            for c in columns(select_elements(select))
+            if c is not sorted_by[0]
+        }
+        group = cased(qualify, "GROUP BY ") + ", ".join(keys[k] for k in partition)
+        fixes = replace(context, qualify, group)
+        column = sorted_by[0]
+        value = f"{cased(qualify, name)}({column.raw})"
+        element = next(
+            e
+            for e in select_elements(select)
+            if any(c is column for c in e.recursive_crawl("column_reference"))
+        )
+        if not element.get_child("alias_expression"):
+            value += cased(qualify, " AS ") + column.raw.rpartition(".")[2]
+        changed = replace(context, column, value)
+        return fixes and changed and [*changed, *fixes]
+
+
+class Rule_SnowPerf_AG12(BaseRule):
+    """``ROW_NUMBER() = 1`` sorted by the columns it is partitioned by.
+
+    Within a partition those columns are all the same, so the sort decides nothing
+    and the query keeps an arbitrary row. ``GROUP BY`` with ``ANY_VALUE`` does that
+    without numbering the rows.
+
+    Often the real problem is that the wrong column is in ``ORDER BY``. If you need
+    the latest row, sort by a date instead.
+
+    There is no automatic fix, because only you know which row is wanted.
+    ``ANY_VALUE`` can also take each column from a different row. Queries that
+    select ``*`` are not reported.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT customer_id, region
+        FROM orders
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id) = 1
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT customer_id, ANY_VALUE(region) AS region
+        FROM orders
+        GROUP BY customer_id
+    """
+
+    name = "snowperf.unsorted_first_row"
+    groups = GROUPS
+    crawl_behaviour = SegmentSeekerCrawler({"select_statement"})
+
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        if context.dialect.name != "snowflake":
+            return None
+        function = keeps_first_row(context.segment)
+        kept = window(function) if function else None
+        if not function or not kept or not kept.partition or not kept.order:
+            return None
+        if not all(text(key.value) in kept.partition for key in kept.order):
+            return None
+        values = [unwrap(code(e)[:1]) for e in select_elements(context.segment)]
+        if any(v and v[0].is_type("wildcard_expression") for v in values):
+            return None
+        # AG11 has a better answer when only the keys are kept.
+        if all(text(v) in kept.partition for v in values):
+            return None
+        return LintResult(
+            anchor=visible(function),
+            description="ROW_NUMBER() is sorted by its own partition keys, so it keeps "
+            "an arbitrary row. Sort by another column, or use GROUP BY with ANY_VALUE.",
         )

@@ -15,3 +15,31 @@ test_fix_with_format:
 test_pass_month:
   pass_str: |
     select to_date(to_char(ts, 'YYYY-MM'), 'YYYY-MM') as d from t
+
+test_fail_varchar_date:
+  fail_str: |
+    select ts::varchar::date as d from t
+
+test_fail_to_date_varchar:
+  fail_str: |
+    select to_date(ts::varchar) as d from t
+
+test_fail_nested_cast:
+  fail_str: |
+    select cast(cast(ts as varchar(10)) as date) as d from t
+
+test_fail_to_char_without_format:
+  fail_str: |
+    select to_char(ts)::date as d from t
+
+test_pass_json_varchar_date:
+  pass_str: |
+    select payload:day::varchar::date as d from t
+
+test_pass_flatten_varchar_date:
+  pass_str: |
+    select f.value::varchar::date as d from t, lateral flatten(input => a) as f
+
+test_pass_part_of_text:
+  pass_str: |
+    select left(ts::varchar, 10)::date as d from t

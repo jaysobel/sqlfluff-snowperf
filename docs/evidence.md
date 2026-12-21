@@ -29,11 +29,16 @@ Times are the median of three runs, after one discarded warm-up. Raw numbers are
 | Recursive series, 3,000 rows | EX02 | 52 ms | 8 ms | 6.5x |
 | `SPLIT` and `SPLIT_PART` | EX04 | 866 ms | 218 ms | 4.0x |
 | Date through text | EX05 | 842 ms | 89 ms | 9.5x |
+| `ts::VARCHAR::DATE` and `ts::DATE` | EX05 | 1.3 s | 114 ms | 11x |
 | Array of unique values built to be counted | AG03 | 5.2 s | 1.7 s | 3.1x |
 | `MAX` of a converted column | AG07 | 298 ms | 2 ms | 149x |
 | Window sum, then one row per group | AG08 | 5.0 s | 1.1 s | 4.3x |
 | Distinct joined strings and distinct pairs | AG09 | 3.4 s | 965 ms | 3.5x |
+| Distinct arrays and distinct hashes | AG09 | 2.4 s | 344 ms | 6.9x |
 | Array built to test membership | AG10 | 14.9 s | 1.1 s | 13x |
+| First row per key and `SELECT DISTINCT` | AG11 | 844 ms | 268 ms | 3.1x |
+| Earliest row per key and `MIN` | AG11 | 850 ms | 430 ms | 2.0x |
+| First row per key, sorted by that key, and `ANY_VALUE` | AG12 | 735 ms | 332 ms | 2.2x |
 | `EXISTS` on an `OR` of two keys | SQ03 | 6.2 s | 156 ms | 40x |
 | `EXISTS` on a key `OR` an outer test | SQ03 | 9.8 s | 68 ms | 144x |
 | Three correlated subqueries and one join | SQ04 | 3.6 s | 1.7 s | 2.1x |
@@ -41,6 +46,7 @@ Times are the median of three runs, after one discarded warm-up. Raw numbers are
 | Top ten by `ts::DATE` | OB04 | 1.2 s | 937 ms | 1.3x |
 | Top ten by `COALESCE(ts, ...)` | OB04 | 2.4 s | 990 ms | 2.4x |
 | `COUNT(*) OVER ()` with `LIMIT` | OB05 | 4.3 s | 1.2 s | 3.7x |
+| `ORDER BY` in a view that is then summed | OB06 | 596 ms | 55 ms | 11x |
 | Date minus a column | PR01 | 25 ms | 13 ms | 1.9x |
 | Month rebuilt from parts, in a filter | PR05 | 312 ms | 30 ms | 10x |
 | Month rebuilt from parts, in `GROUP BY` | PR05 | 326 ms | 275 ms | 1.2x |
@@ -104,7 +110,12 @@ These are often recommended, but gave the same plan or no useful speedup here.
 | Test the join key, not another column, in an anti join | 1.1x (1.7 s to 1.6 s) |
 | Add `NULLS LAST` to `ORDER BY ts DESC LIMIT 10` | 0.9x (193 ms to 225 ms) |
 
-Two tips did help, but are too narrow for a rule: `TRANSLATE` instead of nested single-character `REPLACE` calls (3.0x), and `TRY_PARSE_JSON` alone instead of checking with it and then calling `PARSE_JSON` (1.9x).
+Some tips did help, but are too narrow for a rule: `TRANSLATE` instead of nested single-character `REPLACE` calls (3.0x), and `TRY_PARSE_JSON` alone instead of checking with it and then calling `PARSE_JSON` (1.9x).
+
+Two more help a little and make the query harder to read, so they are not reported:
+
+- Several `COUNT(DISTINCT CASE WHEN ... THEN x END)` over one table can become a `SELECT DISTINCT` and `COUNT_IF`. That was 1.3x with four counts and 2.2x with eight.
+- `ARRAY_SIZE(SPLIT(x, ','))` can become a sum of `LENGTH`s: 1.4x (478 ms to 342 ms).
 
 An inner join on an `OR` of two keys is also not reported. Snowflake splits it into separate hash joins. It took 9.7 times as long as a join on one key, but only 2.3 times as long as writing out the two joins with `UNION`.
 

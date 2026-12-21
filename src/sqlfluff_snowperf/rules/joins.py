@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
+
 from sqlfluff.core.parser import BaseSegment
 from sqlfluff.core.rules import BaseRule, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import SegmentSeekerCrawler
 
+from sqlfluff_snowperf.guard import guard_fixes
 from sqlfluff_snowperf.helpers import (
     FLIP,
     OrderKey,
@@ -23,6 +26,7 @@ from sqlfluff_snowperf.helpers import (
     qualifier,
     replace_run,
     select_elements,
+    single_row_ctes,
     sources,
     split_boolean,
     text,
@@ -33,6 +37,12 @@ from sqlfluff_snowperf.helpers import (
 from sqlfluff_snowperf.rules.pruning import is_json, string_cast
 
 GROUPS = ("all", "snowperf", "snowperf.joins")
+
+_PERIOD = r"(DATE|DAY|WEEK|MONTH|QUARTER|YEAR|PERIOD|HOUR)S?"
+_CALENDAR = re.compile(
+    rf".*(CALENDAR|SPINE).*|.*_(DATES|DAYS|WEEKS|MONTHS|QUARTERS|YEARS)|((ALL|DIM|FISCAL|REPORTING|D)_)*{_PERIOD}"
+    r"(_(DIM|RANGE|SERIES|SEQUENCE|LIST))?"
+)
 
 
 def _links_tables(left: list[BaseSegment], right: list[BaseSegment]) -> bool:
@@ -213,7 +223,13 @@ class Rule_SnowPerf_JN02(BaseRule):
 
     Conditions that only mention one table are not reported, since they are
     usually a deliberate way to attach a single row. Nor is a lone ``<>``, which
-    asks for every pair by definition.
+    asks for every pair by definition. These are left alone too, as there is
+    usually nothing better to write:
+
+    * joins to a calendar, recognised by a name such as ``dim_date``, ``months``
+      or ``calendar_spine``
+    * joins to a CTE that returns a single row
+    * tests on places, such as ``ST_CONTAINS``, which Snowflake speeds up itself
 
     **Anti-pattern**
 
@@ -271,10 +287,29 @@ class Rule_SnowPerf_JN02(BaseRule):
             return None
         if not _is_outer(join) and self._keyed_in_where(context):
             return None
+        if self._has_no_better_form(context, condition, tables):
+            return None
         return LintResult(
             anchor=visible(condition),
             description="Join has no equality between the tables, so every pair of "
             "rows is compared. Add an equality condition, or consider ASOF JOIN.",
+        )
+
+    @staticmethod
+    def _has_no_better_form(
+        context: RuleContext, condition: BaseSegment, tables: set[str]
+    ) -> bool:
+        """Is this a calendar, a single row, or a test on places?"""
+        functions = condition.recursive_crawl("function")
+        if any(func_name(f).startswith("ST_") for f in functions):
+            return True
+        select = enclosing_select(context.parent_stack)
+        joined = [s for s in sources(select) if s.alias in tables] if select else []
+        single = single_row_ctes(context.parent_stack[0])
+        return any(
+            s.name in single
+            or _CALENDAR.fullmatch(s.name.rpartition(".")[2].strip('"'))
+            for s in joined
         )
 
     @staticmethod
@@ -307,12 +342,15 @@ class Rule_SnowPerf_JN02(BaseRule):
 class Rule_SnowPerf_JN03(BaseRule):
     """Join on ``IN`` with a list of columns.
 
-    ``a.id IN (b.id, b.old_id)`` means exactly the same as
+    ``a.id IN (b.id, b.old_id)`` means the same as
     ``a.id = b.id OR a.id = b.old_id``, but Snowflake plans them differently. In
     an inner join the ``OR`` form becomes hash joins, while the ``IN`` form
     compares every pair of rows.
 
-    Outer joins are reported without a fix, because there both forms are slow.
+    ``IN`` first converts the whole list to one type, so the results can differ if
+    the columns in it have different types. The rewrite is therefore only applied
+    when ``snowperf_unsafe_fixes`` is on. Outer joins are never rewritten, because
+    there both forms are slow.
 
     **Anti-pattern**
 
@@ -335,9 +373,12 @@ class Rule_SnowPerf_JN03(BaseRule):
 
     name = "snowperf.join_in_columns"
     groups = GROUPS
+    config_keywords = ["snowperf_unsafe_fixes"]
+    snowperf_unsafe_fixes: bool
     crawl_behaviour = SegmentSeekerCrawler({"join_clause", "merge_statement"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         condition = _condition(context.segment)
         if context.dialect.name != "snowflake" or condition is None:
@@ -350,7 +391,7 @@ class Rule_SnowPerf_JN03(BaseRule):
             if not found:
                 continue
             fixes = None
-            if not _is_outer(context.segment):
+            if self.snowperf_unsafe_fixes and not _is_outer(context.segment):
                 fixes = self._fixes(context, test, *found)
             return LintResult(
                 anchor=visible(unwrap(test)[-1]),
@@ -362,13 +403,11 @@ class Rule_SnowPerf_JN03(BaseRule):
 
     @staticmethod
     def _fixes(context, test, value, items):
-        if len(value) != 1:
+        if len(value) != 1 or any(len(item) != 1 for item in items):
             return None
         segs = unwrap(test)
         joiner = " or " if segs[-2].raw.islower() else " OR "
-        sql = joiner.join(
-            f"{value[0].raw} = {' '.join(s.raw for s in item)}" for item in items
-        )
+        sql = joiner.join(f"{value[0].raw} = {item[0].raw}" for item in items)
         return replace_run(context, context.segment, value[0], segs[-1], f"({sql})")
 
 
@@ -460,6 +499,7 @@ class Rule_SnowPerf_JN05(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"join_clause", "merge_statement"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> list[LintResult] | None:
         condition = _condition(context.segment)
         if context.dialect.name != "snowflake" or condition is None:
@@ -541,7 +581,10 @@ def _same_column_tests(tests: list[list[BaseSegment]]) -> bool:
             if len(names) != 1:
                 return False
         found = _range(test)
-        ranged |= bool(found and found[0] == found[1])
+        # `a.start <= b.start AND a.end >= b.start` asks which rows overlap.
+        if found and found[0] != found[1]:
+            return False
+        ranged |= bool(found)
     return equal and ranged
 
 
@@ -558,6 +601,10 @@ class Rule_SnowPerf_JN06(BaseRule):
 
     A ``RANGE`` frame gives tied rows the same total, as the join does.
     A correlated subquery that does the same thing is reported too.
+
+    Joining each row to the later ones, to find the next date or to merge
+    overlapping periods, has the same cost. Use ``LEAD``, or a frame such as ``ROWS
+    BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING``.
 
     **Anti-pattern**
 
@@ -605,7 +652,8 @@ class Rule_SnowPerf_JN06(BaseRule):
             return None
         return LintResult(
             anchor=visible(anchor),
-            description="Running total by matching each row with all earlier rows. "
+            description="Self join that matches each row with all earlier or later "
+            "rows. "
             "Use a window function.",
         )
 

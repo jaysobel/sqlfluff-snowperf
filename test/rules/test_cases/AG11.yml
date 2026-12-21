@@ -1,0 +1,76 @@
+rule: SnowPerf_AG11
+
+test_fix_keys:
+  fail_str: |
+    select k from t qualify row_number() over (partition by k order by d) = 1
+  fix_str: |
+    select distinct k from t
+
+test_fix_two_keys:
+  fail_str: |
+    select t.b, t.a as x from t where c = 1 qualify row_number() over (partition by t.a, t.b order by c desc) = 1
+  fix_str: |
+    select distinct t.b, t.a as x from t where c = 1
+
+test_fix_min:
+  fail_str: |
+    select k, d from t qualify row_number() over (partition by k order by d) = 1
+  fix_str: |
+    select k, min(d) as d from t group by k
+
+test_fix_min_alias:
+  fail_str: |
+    select t.d as first_d, t.k from t qualify row_number() over (partition by t.k order by t.d, t.id) = 1
+  fix_str: |
+    select min(t.d) as first_d, t.k from t group by t.k
+
+test_fix_max_nulls_last:
+  fail_str: |
+    select k, d from t qualify row_number() over (partition by k order by d desc nulls last) = 1
+  fix_str: |
+    select k, max(d) as d from t group by k
+
+test_fail_max_is_opt_in:
+  fail_str: |
+    select k, d from t qualify row_number() over (partition by k order by d desc) = 1
+
+test_fix_max_opt_in:
+  fail_str: |
+    select k, d from t qualify row_number() over (partition by k order by d desc) = 1
+  fix_str: |
+    select k, max(d) as d from t group by k
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fail_not_fixed_with_limit:
+  fail_str: |
+    select k from t qualify row_number() over (partition by k order by d) = 1 order by k limit 5
+
+test_fail_not_fixed_with_comment:
+  fail_str: |
+    select k from t qualify row_number() over (partition by k /* one */ order by d) = 1
+
+test_pass_other_column:
+  pass_str: |
+    select k, v from t qualify row_number() over (partition by k order by d) = 1
+
+test_pass_missing_key:
+  pass_str: |
+    select a from t qualify row_number() over (partition by a, b order by d) = 1
+
+test_pass_more_conditions:
+  pass_str: |
+    select k from t qualify row_number() over (partition by k order by d) = 1 and v = 1
+
+test_pass_grouped:
+  pass_str: |
+    select k from t group by k, d qualify row_number() over (partition by k order by d) = 1
+
+test_pass_star:
+  pass_str: |
+    select * from t qualify row_number() over (partition by k order by d) = 1
+
+test_pass_second_row:
+  pass_str: |
+    select k from t qualify row_number() over (partition by k order by d) = 2

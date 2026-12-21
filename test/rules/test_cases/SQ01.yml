@@ -21,3 +21,9 @@ test_pass_group_by:
 test_pass_threshold:
   pass_str: |
     select a from t where (select count(*) from u where u.a = t.a) > 3
+
+test_fix_no_space:
+  fail_str: |
+    select a from t where(select count(*) from u) > 0
+  fix_str: |
+    select a from t where exists (select 1 from u)

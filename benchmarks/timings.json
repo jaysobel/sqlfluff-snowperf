@@ -66,5 +66,14 @@
  "anti_join_column": {"bad": [1714, 1694, 1705], "good": [1612, 1773, 1545]},
  "nulls_last": {"bad": [193, 175, 216], "good": [225, 245, 213]},
  "nested_replace": {"bad": [861, 915, 833], "good": [284, 289, 345]},
- "json_try_parse": {"bad": [3756, 3575, 3626], "good": [1919, 1990, 1923]}
+ "json_try_parse": {"bad": [3756, 3575, 3626], "good": [1919, 1990, 1923]},
+ "first_row_keys": {"bad": [838, 844, 860], "good": [268, 267, 285]},
+ "first_row_min": {"bad": [848, 853, 850], "good": [531, 403, 430]},
+ "count_distinct_array": {"bad": [2240, 2381, 2390], "good": [344, 336, 349]},
+ "row_number_own_key": {"bad": [744, 726], "good": [332, 331]},
+ "date_through_text": {"bad": [1292, 1300], "good": [113, 114]},
+ "view_order_by": {"bad": [599, 594], "good": [61, 49]},
+ "many_distinct_4": {"bad": [598, 591], "good": [440, 447]},
+ "many_distinct_8": {"bad": [904, 963], "good": [424, 423]},
+ "array_size_split_len": {"bad": [476, 480], "good": [336, 349]}
 }

@@ -24,3 +24,7 @@ test_pass_ranking:
 test_pass_explicit_range:
   pass_str: |
     select sum(x) over (order by b range between unbounded preceding and current row) as s from t
+
+test_fail_empty_template_is_not_fixed:
+  fail_str: |
+    select sum(x) over (order by ts {{ '' }}) from a

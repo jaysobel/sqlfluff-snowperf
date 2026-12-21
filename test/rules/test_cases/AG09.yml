@@ -46,3 +46,24 @@ test_pass_not_distinct:
 test_pass_window:
   pass_str: |
     select count(distinct a || b) over (partition by c) from t
+
+test_fail_array:
+  fail_str: |
+    select count(distinct array_construct(a, b)) from t
+
+test_fix_array:
+  fail_str: |
+    select count(distinct iff(z, array_construct(a, b::date), null)) from t
+  fix_str: |
+    select count(distinct iff(z, hash(a, b::date), null)) from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_pass_array_of_one:
+  pass_str: |
+    select count(distinct array_construct(a)) from t
+
+test_pass_not_distinct:
+  pass_str: |
+    select count(array_construct(a, b)) from t

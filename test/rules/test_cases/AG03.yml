@@ -5,6 +5,9 @@ test_fix:
     select array_size(array_agg(distinct a.x)) as n from t as a
   fix_str: |
     select count(distinct a.x) as n from t as a
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
 
 test_report_only_with_comment:
   fail_str: |
@@ -19,3 +22,10 @@ test_fix_unique:
     select array_size(array_unique_agg(a)) from t
   fix_str: |
     select count(distinct a) from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fail_opt_in:
+  fail_str: |
+    select array_size(array_agg(v)) as n from t

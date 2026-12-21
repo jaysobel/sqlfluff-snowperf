@@ -31,3 +31,37 @@ test_fix_last:
 test_pass_size_of_other_split:
   pass_str: |
     select split(k, ',')[array_size(split(k, '-')) - 1]::varchar as x from t
+
+test_fix_nullif_trim:
+  fail_str: |
+    select nullif(trim(split(t.k , '|')[30]) , '')::varchar(200) as x from t
+  fix_str: |
+    select nullif(trim(split_part(t.k, '|', 31)) , '')::varchar(200) as x from t
+
+test_fix_nullif_nested:
+  fail_str: |
+    select nullif(trim(replace(split(k, '|')[2], '"', '')), '') as x from t
+  fix_str: |
+    select nullif(trim(replace(split_part(k, '|', 3), '"', '')), '') as x from t
+
+test_fix_nullif_cast:
+  fail_str: |
+    select nullif(split(k, '|')[2]::varchar, '') as x from t
+  fix_str: |
+    select nullif(split_part(k, '|', 3)::varchar, '') as x from t
+
+test_fail_nullif_variant_is_not_fixed:
+  fail_str: |
+    select nullif(split(k, '|')[2], '') as x from t
+
+test_fail_nullif_other_value_is_not_fixed:
+  fail_str: |
+    select nullif(trim(split(k, '|')[2]), 'x') as x from t
+
+test_fail_nullif_other_function_is_not_fixed:
+  fail_str: |
+    select nullif(concat(split(k, '|')[2], 'a'), '') as x from t
+
+test_fail_nullif_replacement_is_not_fixed:
+  fail_str: |
+    select nullif(replace(k, 'a', split(k, '|')[2]), '') as x from t

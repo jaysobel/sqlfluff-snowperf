@@ -43,3 +43,33 @@ test_pass_window:
     with q as (select row_number() over (partition by a order by b) as r from t)
 
     select r from q
+
+test_fix_after_comment:
+  fail_str: |
+    with a as (
+        select 1 as x from b -- note
+        order by 1
+    )
+    select x from a order by x
+  fix_str: |
+    with a as (
+        select 1 as x from b -- note
+
+    )
+    select x from a order by x
+
+test_fail_not_fixed_min_by:
+  fail_str: |
+    with c as (select g, v, k from r order by k) select g, min_by(v, g) as m from c group by g
+
+test_fail_not_fixed_window_ties:
+  fail_str: |
+    with c as (select g, v, k from r order by k) select g, row_number() over (partition by g order by g) as n from c group by g, k
+
+test_fail_not_fixed_mode:
+  fail_str: |
+    with c as (select g, v, k from r order by k) select mode(v) as m from c group by g
+
+test_fail_not_fixed_limit_ties:
+  fail_str: |
+    with c as (select g, v, k from r order by k) select g from c order by g limit 5

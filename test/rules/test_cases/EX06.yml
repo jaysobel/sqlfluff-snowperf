@@ -23,3 +23,11 @@ test_pass_trunc:
 test_pass_not_a_key:
   pass_str: |
     select a, max(to_char(ts, 'YYYY-MM')) as m from t group by a
+
+test_fail_formatted_number:
+  fail_str: |
+    select to_char(ts, 'YYYYMMDD')::int as d, count(*) as n from t group by all
+
+test_fail_to_number:
+  fail_str: |
+    select to_number(to_char(ts, 'YYYYMM')) as d, count(*) as n from t group by 1

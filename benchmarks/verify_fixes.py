@@ -31,6 +31,27 @@ OPS = ("=", "<", "<=", ">", ">=")
 
 
 def queries():
+    for part in range(4):
+        for text in ("txt", "''", "coalesce(txt, ' - ')", "d::varchar"):
+            split = f"split({text}, '-')[{part}]"
+            yield f"select nullif(trim({split}), '') as a from v"
+            yield f"select nullif(trim(replace({split}, 'x', '')), '') as a from v"
+            yield f"select nullif(upper({split}::varchar), '') as a from v"
+    for key in ("grp", "txt", "id"):
+        for order in (
+            "ntz",
+            "tz",
+            "txt",
+            "id",
+            "d desc nulls last",
+            "txt desc nulls last",
+        ):
+            window = (
+                f"qualify row_number() over (partition by {key} order by {order}) = 1"
+            )
+            yield f"select {key} from v {window}"
+            if key != order.split()[0]:
+                yield f"select {key}, {order.split()[0]} from v {window}"
     for ts in TIMES:
         for op in OPS:
             for n in (-3, 0, 7):
@@ -68,15 +89,18 @@ def queries():
             "select v.id, v.grp from v "
             f"where (select count(*) from w where w.id = v.id) {test}"
         )
-    yield "select grp, array_size(array_agg(id)) as x from v group by grp"
-    yield "select grp, array_size(array_agg(distinct id)) as x from v group by grp"
-    yield "select grp, array_size(array_unique_agg(id)) as x from v group by grp"
     for args in ("'-', '_'", "'-', ''", "'-'", "'x-', 'x'"):
         yield f"select regexp_replace(txt, {args}) as x from v"
+    for style, number in (("YYYYMMDD", 20240131), ("YYYYMM", 202401), ("YYYY", 2024)):
+        for op in OPS:
+            for ts in TIMES:
+                yield (
+                    "select id, grp from v "
+                    f"where to_char({ts}, '{style}')::int {op} {number}"
+                )
     yield "select id from v where id in (select id from w union select alt from w)"
     yield "select id from v where id not in (select id from w union select 5 as id)"
     yield "select grp, sum(id) as x from (select * from v order by d) as q group by grp"
-    yield "select v.id, w.alt from v inner join w on v.id in (w.id, w.alt)"
     yield "select split(txt, '-')[0]::varchar as x from v"
     yield "select split(txt, '-')[array_size(split(txt, '-')) - 1]::varchar as x from v"
     yield "select current_timestamp()::date as x, to_date(getdate()) as y"

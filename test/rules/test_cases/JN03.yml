@@ -5,6 +5,9 @@ test_fix_inner:
     select a.x from a inner join b on b.live and a.k in (b.k, b.old_k)
   fix_str: |
     select a.x from a inner join b on b.live and (a.k = b.k or a.k = b.old_k)
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
 
 test_report_only_left:
   fail_str: |
@@ -17,3 +20,14 @@ test_pass_constants:
 test_pass_with_other_key:
   pass_str: |
     select a.x from a inner join b on a.j = b.j and a.k in (b.k, b.old_k)
+
+test_fail_expression_in_list_is_not_fixed:
+  fail_str: |
+    select a.f from a inner join b on a.f in (b.y = 1, b.z = 1)
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fail_opt_in:
+  fail_str: |
+    select a.x from a inner join b on a.k in (b.k, b.old_k)

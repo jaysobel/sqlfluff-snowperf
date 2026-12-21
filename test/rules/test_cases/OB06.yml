@@ -1,0 +1,56 @@
+rule: SnowPerf_OB06
+
+test_fail_create_view:
+  fail_str: |
+    create or replace view v as select a from t order by a
+  fix_str: |
+    create or replace view v as select a from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fail_create_view_with_cte:
+  fail_str: |
+    create view v as with c as (select a from t) select a from c order by a
+
+test_fail_view_model:
+  fail_str: |
+    {{ config(meta={'x': 1}, materialized='view') }}
+    select a from t order by a desc
+  fix_str: |
+    {{ config(meta={'x': 1}, materialized='view') }}
+    select a from t
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_fail_ephemeral_union:
+  fail_str: |
+    {{ config(materialized="ephemeral") }}
+    select a from t union all select a from u order by a
+
+test_pass_limit:
+  pass_str: |
+    create view v as select a from t order by a limit 10
+
+test_pass_table_model:
+  pass_str: |
+    {{ config(materialized='table') }}
+    select a from t order by a
+
+test_pass_no_config:
+  pass_str: |
+    select a from t order by a
+
+test_pass_create_table:
+  pass_str: |
+    create table v as select a from t order by a
+
+test_pass_inside_cte:
+  # OB01 reports this.
+  pass_str: |
+    create view v as with c as (select a from t order by a) select a from c
+
+test_pass_window:
+  pass_str: |
+    create view v as select sum(a) over (order by b) as s from t

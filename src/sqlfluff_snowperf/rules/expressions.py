@@ -8,6 +8,7 @@ from sqlfluff.core.parser import BaseSegment
 from sqlfluff.core.rules import BaseRule, LintFix, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import RootOnlyCrawler, SegmentSeekerCrawler
 
+from sqlfluff_snowperf.guard import guard_fixes
 from sqlfluff_snowperf.helpers import (
     bare_func_name,
     cased,
@@ -19,6 +20,7 @@ from sqlfluff_snowperf.helpers import (
     is_bare_column,
     lex,
     replace,
+    replace_run,
     select_elements,
     split_commas,
     string_value,
@@ -26,6 +28,12 @@ from sqlfluff_snowperf.helpers import (
     text,
     unwrap,
     visible,
+)
+from sqlfluff_snowperf.rules.pruning import (
+    STRING_TYPES,
+    is_json,
+    number_cast,
+    string_cast,
 )
 
 GROUPS = ("all", "snowperf", "snowperf.expressions")
@@ -83,6 +91,7 @@ class Rule_SnowPerf_EX01(BaseRule):
     is_fix_compatible = True
     _coarse = {"DAY", "WEEK", "MONTH", "QUARTER", "YEAR"}
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         if context.dialect.name != "snowflake":
             return None
@@ -248,15 +257,20 @@ class Rule_SnowPerf_EX03(BaseRule):
 _STRING = {"VARCHAR", "STRING", "TEXT"}
 
 
+# String functions that turn an empty string into an empty string.
+_KEEPS_EMPTY = {"TRIM", "LTRIM", "RTRIM", "REPLACE", "UPPER", "LOWER"}
+
+
 class Rule_SnowPerf_EX04(BaseRule):
     """``SPLIT(...)[n]`` used to take one part of a string.
 
     ``SPLIT`` builds an array of every part. ``SPLIT_PART`` returns just the one
     needed. It counts from 1, not 0, and ``-1`` is the last part.
 
-    The fix covers ``[0]`` and ``[ARRAY_SIZE(SPLIT(...)) - 1]`` cast to a string. Later
-    positions are reported only: when the part does not exist, the array gives
-    ``NULL`` and ``SPLIT_PART`` gives an empty string.
+    When a part does not exist, the array gives ``NULL`` and ``SPLIT_PART`` gives an
+    empty string. So the fix covers only code where that cannot matter: the first
+    or last part cast to a string, and any part inside ``NULLIF(TRIM(...), '')``.
+    Other positions are reported without a fix.
 
     **Anti-pattern**
 
@@ -276,6 +290,7 @@ class Rule_SnowPerf_EX04(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"function"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         function = context.segment
         if context.dialect.name != "snowflake" or func_name(function) != "SPLIT":
@@ -305,12 +320,41 @@ class Rule_SnowPerf_EX04(BaseRule):
             name = cased(function, "SPLIT_PART")
             inner = ", ".join("".join(s.raw for s in a) for a in args)
             fixes = replace(context, parent, f"{name}({inner}, {part})")
+        elif len(args) == 2 and self._empty_is_null(context, [function, after[0]]):
+            name = cased(function, "SPLIT_PART")
+            inner = ", ".join("".join(s.raw for s in a) for a in args)
+            sql = f"{name}({inner}, {part})"
+            fixes = replace_run(context, parent, function, after[0], sql)
         return LintResult(
             anchor=visible(function),
             fixes=fixes,
             description="SPLIT(...)[n] builds an array to return one part. "
             f"Use SPLIT_PART(..., {part}).",
         )
+
+    @staticmethod
+    def _empty_is_null(context: RuleContext, inner: list[BaseSegment]) -> bool:
+        """Does ``NULLIF(TRIM(x), '')`` or similar treat missing and empty alike?"""
+        is_string = False
+        for around in reversed(context.parent_stack):
+            if around.is_type("cast_expression"):
+                value = string_cast([around])
+                if value is None or [id(s) for s in value] != [id(s) for s in inner]:
+                    return False
+            elif func_name(around):
+                args = func_args(around).args
+                if not args or [id(s) for s in unwrap(args[0])] != [
+                    id(s) for s in inner
+                ]:
+                    return False
+                if func_name(around) == "NULLIF":
+                    return is_string and len(args) == 2 and text(args[1]) == "''"
+                if func_name(around) not in _KEEPS_EMPTY:
+                    return False
+            else:
+                continue
+            inner, is_string = [around], True
+        return False
 
     @staticmethod
     def _is_last(accessor: BaseSegment, split: BaseSegment) -> bool:
@@ -332,6 +376,9 @@ class Rule_SnowPerf_EX05(BaseRule):
     ``TO_DATE(ts)`` drops the time directly, and can prune partitions, which the
     round trip through text cannot.
 
+    ``ts::VARCHAR::DATE`` is reported as well. It is not fixed, because the column
+    may hold a number, which cannot become a date directly.
+
     **Anti-pattern**
 
     .. code-block:: sql
@@ -350,6 +397,7 @@ class Rule_SnowPerf_EX05(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"function", "cast_expression"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         if context.dialect.name != "snowflake":
             return None
@@ -360,6 +408,12 @@ class Rule_SnowPerf_EX05(BaseRule):
             args = func_args(seg).args
             if len(args) == 2 and string_value(args[1]):
                 value, style = unwrap(args[0]), (string_value(args[1]) or "").upper()
+        if self._through_text(seg, value):
+            return LintResult(
+                anchor=visible(seg),
+                description="Column cast to text and then to a date. If it holds a "
+                "date or timestamp, cast it to a date directly.",
+            )
         if not value or func_name(value[0]) not in {"TO_CHAR", "TO_VARCHAR"}:
             return None
         inner = func_args(value[0]).args
@@ -376,6 +430,21 @@ class Rule_SnowPerf_EX05(BaseRule):
             description="Timestamp formatted as text and parsed back into a date. "
             "Use TO_DATE(...) directly.",
         )
+
+    @staticmethod
+    def _through_text(seg: BaseSegment, value: list[BaseSegment] | None) -> bool:
+        """Is this ``ts::VARCHAR::DATE``, or the same with functions?"""
+        if value is None and seg.is_type("cast_expression"):
+            parts = code(seg)
+            if len(parts) != 5 or parts[4].raw_upper != "DATE":
+                return False
+            kind = parts[2].raw_upper.split("(")[0].strip()
+            source = parts[:1] if kind in STRING_TYPES else None
+        elif value and len(func_args(value[0]).args) < 2:
+            source = string_cast(value)
+        else:
+            return False
+        return bool(source and is_bare_column(source) and not is_json(source))
 
 
 class Rule_SnowPerf_WN01(BaseRule):
@@ -416,6 +485,7 @@ class Rule_SnowPerf_WN01(BaseRule):
     is_fix_compatible = True
     _aggregates = {"SUM", "COUNT", "AVG", "MIN", "MAX", "COUNT_IF"}
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         if context.dialect.name != "snowflake":
             return None
@@ -429,7 +499,7 @@ class Rule_SnowPerf_WN01(BaseRule):
         if window.get_child("frame_clause"):
             return None
         fixes = None
-        if self.snowperf_unsafe_fixes and not templated(window):
+        if self.snowperf_unsafe_fixes and not templated(context.parent_stack[-1]):
             frame = " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
             fixes = [LintFix.create_after(order, lex(context, cased(order, frame)))]
         return LintResult(
@@ -511,6 +581,7 @@ class Rule_SnowPerf_EX06(BaseRule):
         return None
 
     def _unit(self, value: list[BaseSegment]) -> str | None:
+        value = number_cast(value) or value
         if len(value) != 1 or func_name(value[0]) not in {"TO_CHAR", "TO_VARCHAR"}:
             return None
         args = func_args(value[0]).args
@@ -548,6 +619,7 @@ class Rule_SnowPerf_EX07(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"function"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         function = context.segment
         name = func_name(function)

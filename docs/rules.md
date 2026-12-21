@@ -47,7 +47,8 @@ Converting a column to a string in a filter prevents partition pruning.
 to `VARCHAR`: convert the constant, not the column.
 
 The fix covers the formats `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-MM`,
-`YYYYMM` and `YYYY` compared with a matching string.
+`YYYYMM` and `YYYY` compared with a matching string, or with a number when
+the text is then cast to one, as in `TO_CHAR(ts, 'YYYYMMDD')::INT`.
 
 **Anti-pattern**
 
@@ -218,7 +219,13 @@ of rows. Add an equality, even a coarse one such as a date bucket. For
 
 Conditions that only mention one table are not reported, since they are
 usually a deliberate way to attach a single row. Nor is a lone `<>`, which
-asks for every pair by definition.
+asks for every pair by definition. These are left alone too, as there is
+usually nothing better to write:
+
+* joins to a calendar, recognised by a name such as `dim_date`, `months`
+  or `calendar_spine`
+* joins to a CTE that returns a single row
+* tests on places, such as `ST_CONTAINS`, which Snowflake speeds up itself
 
 **Anti-pattern**
 
@@ -242,16 +249,19 @@ INNER JOIN sessions AS s
 
 ### SnowPerf_JN03
 
-Name: `snowperf.join_in_columns`. Automatic fix: some cases.
+Name: `snowperf.join_in_columns`. Automatic fix: opt-in.
 
 Join on `IN` with a list of columns.
 
-`a.id IN (b.id, b.old_id)` means exactly the same as
+`a.id IN (b.id, b.old_id)` means the same as
 `a.id = b.id OR a.id = b.old_id`, but Snowflake plans them differently. In
 an inner join the `OR` form becomes hash joins, while the `IN` form
 compares every pair of rows.
 
-Outer joins are reported without a fix, because there both forms are slow.
+`IN` first converts the whole list to one type, so the results can differ if
+the columns in it have different types. The rewrite is therefore only applied
+when `snowperf_unsafe_fixes` is on. Outer joins are never rewritten, because
+there both forms are slow.
 
 **Anti-pattern**
 
@@ -342,6 +352,10 @@ days' PRECEDING AND CURRENT ROW`.
 
 A `RANGE` frame gives tied rows the same total, as the join does.
 A correlated subquery that does the same thing is reported too.
+
+Joining each row to the later ones, to find the next date or to merge
+overlapping periods, has the same cost. Use `LEAD`, or a frame such as `ROWS
+BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING`.
 
 **Anti-pattern**
 
@@ -459,13 +473,17 @@ HAVING MIN(user_id) <> MAX(user_id)
 
 ### SnowPerf_AG03
 
-Name: `snowperf.array_size_of_array_agg`. Automatic fix: yes.
+Name: `snowperf.array_size_of_array_agg`. Automatic fix: opt-in.
 
 `ARRAY_SIZE(ARRAY_AGG(x))` used to count.
 
 This builds every array in full only to measure its length. `ARRAY_AGG`
-skips nulls, just as `COUNT` does, so the results are identical.
-`ARRAY_UNIQUE_AGG(x)` is treated as `ARRAY_AGG(DISTINCT x)`.
+skips nulls, just as `COUNT` does. `ARRAY_UNIQUE_AGG(x)` is treated as
+`ARRAY_AGG(DISTINCT x)`.
+
+The two differ for a `VARIANT` holding a JSON `null`, which only
+`ARRAY_AGG` counts. The rewrite is therefore only applied when
+`snowperf_unsafe_fixes` is on.
 
 **Anti-pattern**
 
@@ -631,6 +649,10 @@ This builds a string for every row. `COUNT(DISTINCT a, b)` compares the
 columns directly, and is also more accurate: joined strings can collide, as
 `'a-' || 'b'` and `'a' || '-b'` do. Both skip rows where any part is null.
 
+`COUNT(DISTINCT ARRAY_CONSTRUCT(a, b))` is slow for the same reason. It does
+count rows with a null part, so it is rewritten to `COUNT(DISTINCT HASH(a, b))`,
+which counts them too. Two combinations can in theory share a 64-bit hash.
+
 Because collisions are now counted correctly, the result can change. The
 rewrite is only applied when `snowperf_unsafe_fixes` is on.
 
@@ -670,6 +692,71 @@ GROUP BY user_id
 SELECT user_id, COUNT_IF(plan = 'pro') > 0 AS was_pro
 FROM subscriptions
 GROUP BY user_id
+```
+
+### SnowPerf_AG11
+
+Name: `snowperf.first_row_of_keys`. Automatic fix: some cases.
+
+`ROW_NUMBER() = 1` that only keeps what the window is grouped by.
+
+When the query keeps nothing but the partition keys, it does not matter which
+row comes first. `SELECT DISTINCT` gives the same rows without numbering and
+sorting them.
+
+The same goes for keeping the keys and the column that the window is sorted
+by. That is `MIN` or `MAX` with `GROUP BY`.
+
+`ORDER BY ts DESC` puts nulls first, so the original returns null for a
+group with any null `ts`, while `MAX(ts)` skips them. That one rewrite is
+only applied when `snowperf_unsafe_fixes` is on. The others are exact.
+
+**Anti-pattern**
+
+```sql
+SELECT customer_id
+FROM orders
+QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at) = 1
+```
+
+**Best practice**
+
+```sql
+SELECT DISTINCT customer_id
+FROM orders
+```
+
+### SnowPerf_AG12
+
+Name: `snowperf.unsorted_first_row`. Automatic fix: no.
+
+`ROW_NUMBER() = 1` sorted by the columns it is partitioned by.
+
+Within a partition those columns are all the same, so the sort decides nothing
+and the query keeps an arbitrary row. `GROUP BY` with `ANY_VALUE` does that
+without numbering the rows.
+
+Often the real problem is that the wrong column is in `ORDER BY`. If you need
+the latest row, sort by a date instead.
+
+There is no automatic fix, because only you know which row is wanted.
+`ANY_VALUE` can also take each column from a different row. Queries that
+select `*` are not reported.
+
+**Anti-pattern**
+
+```sql
+SELECT customer_id, region
+FROM orders
+QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY customer_id) = 1
+```
+
+**Best practice**
+
+```sql
+SELECT customer_id, ANY_VALUE(region) AS region
+FROM orders
+GROUP BY customer_id
 ```
 
 ## Subqueries and set operations
@@ -943,6 +1030,38 @@ ORDER BY created_at DESC
 LIMIT 50
 ```
 
+### SnowPerf_OB06
+
+Name: `snowperf.view_order_by`. Automatic fix: opt-in.
+
+`ORDER BY` at the end of a view or an ephemeral dbt model.
+
+The sort runs every time something reads the view, even when the query only
+counts or groups the rows. Sort in the query that shows the results.
+
+Only `CREATE VIEW` statements and models that set `materialized='view'` or
+`'ephemeral'` in their own `config()` are reported. The rule cannot see
+settings in `dbt_project.yml`. Tables are not reported, because sorting one as
+it is built can help later queries prune.
+
+People who select from the view without their own `ORDER BY` may be used to
+the order. The fix is therefore only applied when `snowperf_unsafe_fixes` is
+on.
+
+**Anti-pattern**
+
+```sql
+CREATE VIEW recent_orders AS
+SELECT order_id, created_at FROM orders ORDER BY created_at
+```
+
+**Best practice**
+
+```sql
+CREATE VIEW recent_orders AS
+SELECT order_id, created_at FROM orders
+```
+
 ## Window functions
 
 ### SnowPerf_WN01
@@ -1076,9 +1195,10 @@ Name: `snowperf.split_part`. Automatic fix: some cases.
 `SPLIT` builds an array of every part. `SPLIT_PART` returns just the one
 needed. It counts from 1, not 0, and `-1` is the last part.
 
-The fix covers `[0]` and `[ARRAY_SIZE(SPLIT(...)) - 1]` cast to a string. Later
-positions are reported only: when the part does not exist, the array gives
-`NULL` and `SPLIT_PART` gives an empty string.
+When a part does not exist, the array gives `NULL` and `SPLIT_PART` gives an
+empty string. So the fix covers only code where that cannot matter: the first
+or last part cast to a string, and any part inside `NULLIF(TRIM(...), '')`.
+Other positions are reported without a fix.
 
 **Anti-pattern**
 
@@ -1100,6 +1220,9 @@ Timestamp formatted as text and parsed back into a date.
 
 `TO_DATE(ts)` drops the time directly, and can prune partitions, which the
 round trip through text cannot.
+
+`ts::VARCHAR::DATE` is reported as well. It is not fixed, because the column
+may hold a number, which cannot become a date directly.
 
 **Anti-pattern**
 

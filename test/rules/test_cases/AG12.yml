@@ -1,0 +1,27 @@
+rule: SnowPerf_AG12
+
+test_fail_sorted_by_key:
+  fail_str: |
+    select a, b from t qualify row_number() over (partition by a order by a) = 1
+
+test_fail_sorted_by_two_keys:
+  fail_str: |
+    select a, b, c from t qualify row_number() over (partition by a, b order by b desc, a) = 1
+
+test_pass_other_column:
+  pass_str: |
+    select a, b from t qualify row_number() over (partition by a order by a, c) = 1
+
+test_pass_star:
+  pass_str: |
+    select * from t qualify row_number() over (partition by a order by a) = 1
+
+test_pass_only_keys:
+  # AG11 reports this.
+  pass_str: |
+    select a from t qualify row_number() over (partition by a order by a) = 1
+
+test_pass_no_partition:
+  # OB02 reports this.
+  pass_str: |
+    select a, b from t qualify row_number() over (order by a) = 1

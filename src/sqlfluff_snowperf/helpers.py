@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from typing import NamedTuple
 
@@ -181,7 +182,7 @@ class Compared(NamedTuple):
 def compared_with_literal(parent: BaseSegment, operand: BaseSegment) -> Compared | None:
     """Find `operand op literal` or `literal op operand` among siblings.
 
-    Returns None if either side is part of a longer arithmetic expression.
+    Returns None if either side is part of a longer expression.
     """
     segs = code(parent)
     i = next((n for n, s in enumerate(segs) if s is operand), None)
@@ -196,7 +197,7 @@ def compared_with_literal(parent: BaseSegment, operand: BaseSegment) -> Compared
         outer = [i - step, i + 3 * step]
         if any(
             0 <= n < len(segs)
-            and segs[n].is_type("binary_operator")
+            and segs[n].is_type("binary_operator", "comparison_operator")
             and segs[n].raw_upper not in _BOOLEAN
             for n in outer
         ):
@@ -231,8 +232,12 @@ def has_limit(select: BaseSegment) -> bool:
 
 
 def templated(segment: BaseSegment) -> bool:
-    """Did any of this come out of a template?"""
-    return any(r.is_templated for r in segment.raw_segments)
+    """Did any of this come out of a template?
+
+    A placeholder marks template code that rendered as nothing this time, such as
+    ``{% if ... %}`` or a macro that returns text only for some projects.
+    """
+    return any(r.is_templated or r.is_type("placeholder") for r in segment.raw_segments)
 
 
 def lex(context: RuleContext, sql: str) -> list[BaseSegment]:
@@ -325,7 +330,7 @@ def delete_with_space_before(
             break
     # Never pull code up onto the end of an inline comment.
     if siblings[i].is_type("inline_comment"):
-        fixes = fixes[:1]
+        fixes = [f for f in fixes if not f.anchor.is_type("newline")]
     return fixes
 
 
@@ -404,6 +409,7 @@ class OrderKey(NamedTuple):
 
     value: list[BaseSegment]
     descending: bool
+    nulls_first: bool
 
 
 def order_keys(clause: BaseSegment) -> list[OrderKey]:
@@ -412,8 +418,13 @@ def order_keys(clause: BaseSegment) -> list[OrderKey]:
     for part in split_commas(code(clause)[2:]):
         words = [s.raw_upper for s in part if s.is_type("keyword")]
         value = [s for s in part if not s.is_type("keyword")]
-        keys.append(OrderKey(unwrap(value), "DESC" in words))
+        # Nulls sort as the largest value unless the query says otherwise.
+        nulls_first = "FIRST" in words or ("DESC" in words and "LAST" not in words)
+        keys.append(OrderKey(unwrap(value), "DESC" in words, nulls_first))
     return keys
+
+
+_CONSTANT = r"\d+( *= *\d+)?|TRUE|NULL|'[^']*'"
 
 
 class Window(NamedTuple):
@@ -425,15 +436,19 @@ class Window(NamedTuple):
 
 
 def window(function: BaseSegment) -> Window | None:
-    """Read a function's OVER clause. None if it has none, or uses a named window."""
+    """Read a function's OVER clause. None if it has none, or uses a named window.
+
+    A constant partition key, as in ``PARTITION BY 1``, is left out.
+    """
     over = function.get_child("over_clause")
     if over is None or not over.get_child("bracketed"):
         return None
     partition = next(over.recursive_crawl("partitionby_clause"), None)
     order = next(over.recursive_crawl("orderby_clause"), None)
     keys = split_commas(code(partition)[2:]) if partition else []
+    names = [text(unwrap(k)) for k in keys]
     return Window(
-        [text(unwrap(k)) for k in keys],
+        [name for name in names if not re.fullmatch(_CONSTANT, name)],
         order_keys(order) if order else [],
         next(over.recursive_crawl("frame_clause"), None) is not None,
     )
@@ -480,6 +495,29 @@ def cte_names(root: BaseSegment) -> set[str]:
         code(cte)[0].raw_upper
         for cte in root.recursive_crawl("common_table_expression")
     }
+
+
+_AGGREGATES = {"MAX", "MIN", "COUNT", "SUM", "AVG", "ANY_VALUE", "COUNT_IF"}
+
+
+def single_row_ctes(root: BaseSegment) -> set[str]:
+    """Names of CTEs that aggregate a whole table into one row."""
+    names = set()
+    for cte in root.recursive_crawl("common_table_expression"):
+        body = next(cte.recursive_crawl("bracketed"), None)
+        select = body.get_child("select_statement") if body else None
+        elements = select_elements(select) if select else []
+        if not elements or select is None or select.get_child("groupby_clause"):
+            continue
+        if any(
+            func_name(f) in _AGGREGATES and not f.get_child("over_clause")
+            for e in elements
+            for f in e.recursive_crawl(
+                "function", no_recursive_seg_type="select_statement"
+            )
+        ):
+            names.add(code(cte)[0].raw_upper)
+    return names
 
 
 def enclosing_select(stack: Sequence[BaseSegment]) -> BaseSegment | None:

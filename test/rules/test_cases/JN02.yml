@@ -63,3 +63,33 @@ test_fail_key_or_outer_test:
 test_pass_key_or_null_with_shared_key:
   pass_str: |
     select t.a from t inner join u on t.c = u.c and (u.a = t.a or u.a is null)
+
+test_pass_calendar:
+  pass_str: |
+    select a.x from a inner join dbt.dim_date as d on d.date_key between a.started_on and a.ended_on
+
+test_pass_calendar_spine:
+  pass_str: |
+    select a.x from calendar_spine inner join a on a.created_on <= calendar_spine.date_day
+
+test_fail_daily_table:
+  fail_str: |
+    select a.x from a inner join sales_by_day as d on d.sold_on between a.started_on and a.ended_on
+
+test_pass_single_row:
+  pass_str: |
+    with bounds as (select min(ts) as lo, max(ts) as hi from b)
+    select a.x from a inner join bounds on a.ts between bounds.lo and bounds.hi
+
+test_fail_grouped_cte:
+  fail_str: |
+    with bounds as (select k, min(ts) as lo, max(ts) as hi from b group by k)
+    select a.x from a inner join bounds on a.ts between bounds.lo and bounds.hi
+
+test_pass_geospatial:
+  pass_str: |
+    select a.x from a inner join b on st_contains(b.area, a.point)
+
+test_pass_date_list:
+  pass_str: |
+    select a.x from a inner join snapshot_dates as d on d.day between a.started_on and a.ended_on

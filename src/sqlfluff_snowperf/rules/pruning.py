@@ -16,6 +16,7 @@ from sqlfluff.core.parser import BaseSegment
 from sqlfluff.core.rules import BaseRule, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import SegmentSeekerCrawler
 
+from sqlfluff_snowperf.guard import guard_fixes
 from sqlfluff_snowperf.helpers import (
     FLIP,
     cased,
@@ -87,6 +88,9 @@ def _rewrite(context: RuleContext, found: Filter, sql: str | None):
     return replace_run(context, context.segment, found.whole[0], found.whole[-1], sql)
 
 
+_PLAIN_DATE = r"\d{4}-\d\d-\d\d([ T]\d\d:\d\d(:\d\d(\.\d+)?)?)?"
+
+
 class Rule_SnowPerf_PR01(BaseRule):
     """``DATEDIFF`` on a column in a filter prevents partition pruning.
 
@@ -124,6 +128,7 @@ class Rule_SnowPerf_PR01(BaseRule):
     _names = {"DATEDIFF", "TIMEDIFF", "TIMESTAMPDIFF"}
     _days = {"DAY", "'DAY'", "D", "'D'", "DD", "'DD'", "DAYS", "'DAYS'"}
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> list[LintResult] | None:
         if context.dialect.name != "snowflake":
             return None
@@ -180,6 +185,10 @@ class Rule_SnowPerf_PR01(BaseRule):
         shift = -days if column_first else days
         like = found.subject[0]
         base = _raw(date)
+        written = string_value(date)
+        # DATEDIFF moves a time with a UTC offset to the session's time zone first.
+        if written is not None and not re.fullmatch(_PLAIN_DATE, written):
+            return None
         if not self._is_date(date):
             base = f"{cased(like, 'TO_DATE')}({base})"
         if shift:
@@ -217,7 +226,8 @@ _FORMATS = {
     "YYYYMM": ("%Y%m", "DATE_TRUNC('month', TO_DATE({c})) {op} '{d:%Y-%m-%d}'"),
     "YYYY": ("%Y", "YEAR({c}) {op} {d.year}"),
 }
-_STRING_TYPES = {"VARCHAR", "STRING", "TEXT", "CHAR"}
+STRING_TYPES = {"VARCHAR", "STRING", "TEXT", "CHAR"}
+_NUMBER_TYPES = {"INT", "INTEGER", "BIGINT", "NUMBER", "NUMERIC", "DECIMAL"}
 
 
 def string_cast(segments: list[BaseSegment]) -> list[BaseSegment] | None:
@@ -237,7 +247,7 @@ def string_cast(segments: list[BaseSegment]) -> list[BaseSegment] | None:
     if target is None:
         return None
     types = target.get_children("data_type")
-    if not types or types[-1].raw_upper.split("(")[0].strip() not in _STRING_TYPES:
+    if not types or types[-1].raw_upper.split("(")[0].strip() not in STRING_TYPES:
         return None
     value = []
     for child in code(target):
@@ -246,6 +256,25 @@ def string_cast(segments: list[BaseSegment]) -> list[BaseSegment] | None:
         if child.raw != "(":
             value.append(child)
     return value
+
+
+def number_cast(segments: list[BaseSegment]) -> list[BaseSegment] | None:
+    """The value being turned into a whole number, if that is what this does."""
+    segs = unwrap(segments)
+    if len(segs) != 1:
+        return None
+    if func_name(segs[0]) in {"TO_NUMBER", "TO_NUMERIC", "TO_DECIMAL"}:
+        args = func_args(segs[0]).args
+        return unwrap(args[0]) if len(args) == 1 else None
+    parts = []
+    if segs[0].is_type("cast_expression"):
+        parts = code(segs[0])
+    elif func_name(segs[0]) == "CAST":
+        args = func_args(segs[0]).args
+        parts = args[0] if len(args) == 1 else []
+    if len(parts) != 3 or parts[2].raw_upper not in _NUMBER_TYPES:
+        return None
+    return unwrap([parts[0]])
 
 
 def is_json(segments: list[BaseSegment]) -> bool:
@@ -301,6 +330,7 @@ class Rule_SnowPerf_PR05(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"function"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         function = context.segment
         if context.dialect.name != "snowflake":
@@ -404,6 +434,7 @@ class Rule_SnowPerf_PR06(BaseRule):
     is_fix_compatible = True
     _builders = {"SPLIT", "STRTOK_TO_ARRAY", "PARSE_JSON"}
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> list[LintResult] | None:
         expression = context.segment.get_child("expression")
         if context.dialect.name != "snowflake" or expression is None:
@@ -466,7 +497,8 @@ class Rule_SnowPerf_PR02(BaseRule):
     to ``VARCHAR``: convert the constant, not the column.
 
     The fix covers the formats ``YYYY-MM-DD``, ``YYYYMMDD``, ``YYYY-MM``,
-    ``YYYYMM`` and ``YYYY`` compared with a matching string.
+    ``YYYYMM`` and ``YYYY`` compared with a matching string, or with a number when
+    the text is then cast to one, as in ``TO_CHAR(ts, 'YYYYMMDD')::INT``.
 
     **Anti-pattern**
 
@@ -486,23 +518,22 @@ class Rule_SnowPerf_PR02(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"where_clause"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> list[LintResult] | None:
         if context.dialect.name != "snowflake":
             return None
         results = []
         for found in _filters(context.segment):
-            subject = found.subject
-            # TO_NUMBER(TO_CHAR(ts, 'YYYYMMDD')) is the same problem one level down.
-            if len(subject) == 1 and func_name(subject[0]) in {
-                "TO_NUMBER",
-                "TO_NUMERIC",
-            }:
-                args = func_args(subject[0]).args
-                subject = unwrap(args[0]) if args else subject
+            # TO_CHAR(ts, 'YYYYMMDD')::INT is the same problem one level down.
+            number = number_cast(found.subject)
+            subject = number or found.subject
             value = string_cast(subject)
             if not value or not columns(value) or is_json(value):
                 continue
-            sql = self._sql(found) if subject is found.subject else None
+            literal = string_value(found.value)
+            if number:
+                literal = text(found.value) if text(found.value).isdigit() else None
+            sql = self._sql(found, subject, literal)
             results.append(
                 LintResult(
                     anchor=visible(subject[0]),
@@ -514,14 +545,15 @@ class Rule_SnowPerf_PR02(BaseRule):
         return results
 
     @staticmethod
-    def _sql(found: Filter) -> str | None:
-        if func_name(found.subject[0]) not in {"TO_CHAR", "TO_VARCHAR"}:
+    def _sql(
+        found: Filter, subject: list[BaseSegment], literal: str | None
+    ) -> str | None:
+        if func_name(subject[0]) not in {"TO_CHAR", "TO_VARCHAR"}:
             return None
-        args = func_args(found.subject[0]).args
+        args = func_args(subject[0]).args
         if len(args) != 2 or not is_bare_column(args[0]) or found.op not in FLIP:
             return None
         style = _FORMATS.get((string_value(args[1]) or "").upper())
-        literal = string_value(found.value)
         if not style or literal is None:
             return None
         try:
@@ -532,7 +564,7 @@ class Rule_SnowPerf_PR02(BaseRule):
         if date.strftime(style[0]) != literal:
             return None
         sql = style[1]
-        if found.subject[0].raw.startswith("to_"):
+        if subject[0].raw.startswith("to_"):
             for word in ("TO_DATE", "DATE_TRUNC", "YEAR"):
                 sql = sql.replace(word, word.lower())
         return sql.format(c=_raw(args[0]), op=found.op, d=date)
@@ -625,6 +657,7 @@ class Rule_SnowPerf_PR04(BaseRule):
     is_fix_compatible = True
     _pattern = re.compile(r"\^?(\.\*)?([\w @/:,;=%#&<>~`!-]+)(\.\*)?\$?")
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         if context.dialect.name != "snowflake":
             return None

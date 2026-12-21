@@ -35,3 +35,7 @@ test_pass_grouped:
 test_pass_other_column:
   pass_str: |
     select a from t qualify ts = max(uts) over ()
+
+test_fail_constant_partition:
+  fail_str: |
+    select a from t qualify b = max(b) over (partition by true)

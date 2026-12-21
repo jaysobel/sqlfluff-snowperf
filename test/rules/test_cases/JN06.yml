@@ -31,3 +31,7 @@ test_pass_parent:
 test_pass_other_columns:
   pass_str: |
     select x.id, sum(y.b) from t as x inner join t as y on x.a = y.a and y.started_at <= x.ended_at group by x.id
+
+test_pass_overlapping_times:
+  pass_str: |
+    select x.id, count(y.id) from t as x inner join t as y on x.a = y.a and y.started_at <= x.started_at and y.ended_at >= x.started_at group by x.id

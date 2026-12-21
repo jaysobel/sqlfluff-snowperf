@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 
 from sqlfluff.core.parser import BaseSegment
 from sqlfluff.core.rules import BaseRule, LintFix, LintResult, RuleContext
 from sqlfluff.core.rules.crawlers import SegmentSeekerCrawler
 
+from sqlfluff_snowperf.guard import guard_fixes, skipped_source
 from sqlfluff_snowperf.helpers import (
     ZERO_TESTS,
     Window,
@@ -71,6 +73,7 @@ class Rule_SnowPerf_SQ01(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"bracketed"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         bracketed = context.segment
         if context.dialect.name != "snowflake":
@@ -136,8 +139,14 @@ class Rule_SnowPerf_SQ01(BaseRule):
         tail += [
             LintFix.delete(s) for s in between if s.is_type("whitespace", "newline")
         ]
+        # `WHERE(SELECT ...) > 0` has no space to separate the new word.
+        everything = context.parent_stack[0].raw_segments
+        at = next(n for n, r in enumerate(everything) if r is bracketed.raw_segments[0])
+        before = "".join(r.raw for r in everything[max(at - 4, 0) : at])
+        gap = " " if before and before[-1] not in " \n\t(" else ""
+        word = gap + cased(bracketed, word)
         return [
-            LintFix.create_before(bracketed, lex(context, cased(bracketed, word))),
+            LintFix.create_before(bracketed, lex(context, word)),
             LintFix.replace(element, lex(context, "1")),
             *tail,
         ]
@@ -176,6 +185,7 @@ class Rule_SnowPerf_SQ02(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"set_operator"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         if context.dialect.name != "snowflake":
             return None
@@ -233,6 +243,12 @@ def _final_select(statement: BaseSegment) -> BaseSegment | None:
     )
 
 
+_ORDER_MATTERS = r"^(.*_AGG|LISTAGG|.*_BY|MODE|ANY_VALUE|SEQ[1248])$"
+_ORDER_MATTERS_SOURCE = (
+    r"\b(limit|top|fetch|over|\w+_agg|listagg|\w+_by|mode|any_value|seq[1248])\b"
+)
+
+
 class Rule_SnowPerf_OB01(BaseRule):
     """``ORDER BY`` in a CTE or derived table, without ``LIMIT``.
 
@@ -270,6 +286,7 @@ class Rule_SnowPerf_OB01(BaseRule):
     crawl_behaviour = SegmentSeekerCrawler({"orderby_clause"})
     is_fix_compatible = True
 
+    @guard_fixes
     def _eval(self, context: RuleContext) -> LintResult | None:
         if context.dialect.name != "snowflake":
             return None
@@ -287,7 +304,7 @@ class Rule_SnowPerf_OB01(BaseRule):
             return None
         statement = _statement(context)
         fixes = None
-        if self._order_is_unused(statement, owner):
+        if self._order_is_unused(context, statement, owner):
             fixes = delete_with_space_before(owner, context.segment)
         return LintResult(
             anchor=visible(context.segment),
@@ -297,42 +314,24 @@ class Rule_SnowPerf_OB01(BaseRule):
         )
 
     @staticmethod
-    def _order_is_unused(statement: BaseSegment, owner: BaseSegment) -> bool:
+    def _order_is_unused(
+        context: RuleContext, statement: BaseSegment, owner: BaseSegment
+    ) -> bool:
         """Is it certain that nothing depends on the inner order?"""
         final = _final_select(statement)
         if final is None or final is owner:
             return False
         if not (final.get_child("groupby_clause") or final.get_child("orderby_clause")):
             return False
-        # LIMIT without ORDER BY elsewhere would now keep different rows.
-        for select in statement.recursive_crawl("select_statement"):
-            if has_limit(select) and not select.get_child("orderby_clause"):
-                return False
-        # So would order-sensitive functions that do not state their own order.
+        # Where rows tie, these return whichever comes first.
+        if any(has_limit(s) for s in statement.recursive_crawl("select_statement")):
+            return False
         for function in statement.recursive_crawl("function"):
-            words = " ".join(function.raw_upper.split())
             name = func_name(function)
-            if name in {"ARRAY_AGG", "LISTAGG"} and "WITHIN GROUP" not in words:
+            if function.get_child("over_clause") or re.search(_ORDER_MATTERS, name):
                 return False
-            if name in {"ANY_VALUE", "SEQ1", "SEQ2", "SEQ4", "SEQ8"}:
-                return False
-            window = function.get_child("over_clause")
-            if window:
-                over = " ".join(window.raw_upper.split())
-                if (
-                    "ORDER BY" not in over
-                    or "ORDER BY NULL" in over
-                    or "ORDER BY 1" in over
-                ):
-                    if name in {
-                        "ROW_NUMBER",
-                        "FIRST_VALUE",
-                        "LAST_VALUE",
-                        "LAG",
-                        "LEAD",
-                    }:
-                        return False
-        return True
+        # The same goes for code that this environment does not render.
+        return not re.search(_ORDER_MATTERS_SOURCE, skipped_source(context), re.I)
 
 
 class Rule_SnowPerf_OB02(BaseRule):
@@ -367,10 +366,8 @@ class Rule_SnowPerf_OB02(BaseRule):
         if context.dialect.name != "snowflake":
             return None
         for function in self._row_numbers(context.segment):
-            over = function.get_child("over_clause")
-            if over is None or next(over.recursive_crawl("partitionby_clause"), None):
-                continue
-            if not next(over.recursive_crawl("orderby_clause"), None):
+            over = window(function)
+            if over is None or over.partition or not over.order:
                 continue
             parent = context.segment.path_to(function)[-1].segment
             found = compared_with_literal(parent, function)
@@ -586,6 +583,83 @@ class Rule_SnowPerf_OB05(BaseRule):
                     "Count in a separate subquery.",
                 )
         return None
+
+
+_VIEW = r"config\s*\((?:(?!\}\}).)*?\bmaterialized\s*=\s*['\"](view|ephemeral)['\"]"
+
+
+class Rule_SnowPerf_OB06(BaseRule):
+    """``ORDER BY`` at the end of a view or an ephemeral dbt model.
+
+    The sort runs every time something reads the view, even when the query only
+    counts or groups the rows. Sort in the query that shows the results.
+
+    Only ``CREATE VIEW`` statements and models that set ``materialized='view'`` or
+    ``'ephemeral'`` in their own ``config()`` are reported. The rule cannot see
+    settings in ``dbt_project.yml``. Tables are not reported, because sorting one as
+    it is built can help later queries prune.
+
+    People who select from the view without their own ``ORDER BY`` may be used to
+    the order. The fix is therefore only applied when ``snowperf_unsafe_fixes`` is
+    on.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        CREATE VIEW recent_orders AS
+        SELECT order_id, created_at FROM orders ORDER BY created_at
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        CREATE VIEW recent_orders AS
+        SELECT order_id, created_at FROM orders
+    """
+
+    name = "snowperf.view_order_by"
+    groups = ("all", "snowperf", "snowperf.sorting")
+    config_keywords = ["snowperf_unsafe_fixes"]
+    snowperf_unsafe_fixes: bool
+    crawl_behaviour = SegmentSeekerCrawler({"orderby_clause"})
+    is_fix_compatible = True
+    _wrappers = (
+        "file",
+        "statement",
+        "batch",
+        "bracketed",
+        "with_compound_statement",
+        "set_expression",
+        "create_view_statement",
+    )
+
+    @guard_fixes
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        if context.dialect.name != "snowflake":
+            return None
+        *parents, owner = context.parent_stack
+        if not owner.is_type("select_statement", "set_expression") or has_limit(owner):
+            return None
+        if not all(p.is_type(*self._wrappers) for p in parents):
+            return None
+        created = any(p.is_type("create_view_statement") for p in parents)
+        if not created and not self._is_view_model(context):
+            return None
+        fixes = None
+        if self.snowperf_unsafe_fixes:
+            fixes = delete_with_space_before(owner, context.segment)
+        return LintResult(
+            anchor=visible(context.segment),
+            fixes=fixes,
+            description="ORDER BY at the end of a view sorts every time it is read. "
+            "Sort in the query that shows the results.",
+        )
+
+    @staticmethod
+    def _is_view_model(context: RuleContext) -> bool:
+        file = context.templated_file
+        return bool(file and re.search(_VIEW, file.source_str, re.I | re.S))
 
 
 def _outer_columns(segments: list[BaseSegment], inner: set[str]) -> set[bool]:
