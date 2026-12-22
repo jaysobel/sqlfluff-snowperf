@@ -1,9 +1,9 @@
 name: Release
 
-# Publishes to PyPI when a version tag, such as v0.3.0, is pushed.
+# Publishes a version tag to PyPI: gh workflow run release.yml --ref v0.3.0
+# PyPI must first be told to trust this workflow, with the environment "pypi".
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read

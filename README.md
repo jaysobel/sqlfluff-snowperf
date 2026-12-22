@@ -23,7 +23,7 @@ There are 43 rules. Each was checked against real Snowflake query plans, and mos
 ## Install
 
 ```shell
-pip install sqlfluff-snowperf
+pip install git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
 ```
 
 You need Python 3.10 or later and SQLFluff 3.4 or later. Then lint or fix with only these rules:
@@ -33,7 +33,7 @@ sqlfluff lint models --dialect snowflake --rules snowperf
 sqlfluff fix models --dialect snowflake --rules snowperf
 ```
 
-In a project that already uses SQLFluff, the rules turn on as soon as the package is installed, unless your `.sqlfluff` file has a `rules` list. In that case, add `snowperf` to it. New versions can add rules, so pin the version in CI. The rules do nothing for other dialects.
+In a project that already uses SQLFluff, the rules turn on as soon as the package is installed, unless your `.sqlfluff` file has a `rules` list. In that case, add `snowperf` to it. New versions can add rules, so keep the version pinned in CI. The rules do nothing for other dialects.
 
 ## Rules
 
@@ -127,7 +127,7 @@ Turn a rule off with `exclude_rules = SnowPerf_SQ02`, or for one line with `-- n
 Install SQLFluff's [dbt templater](https://docs.sqlfluff.com/en/stable/configuration/templating/dbt.html) next to your adapter:
 
 ```shell
-pip install sqlfluff-templater-dbt dbt-snowflake sqlfluff-snowperf
+pip install sqlfluff-templater-dbt dbt-snowflake git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
 ```
 
 Then put this in `.sqlfluff`, beside `dbt_project.yml`:
@@ -162,7 +162,7 @@ For a large project, start with [the adoption guide](https://github.com/jaysobel
   hooks:
     - id: sqlfluff-lint
       additional_dependencies:
-        - sqlfluff-snowperf==0.3.0
+        - git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
         - sqlfluff-templater-dbt
         - dbt-snowflake
 ```

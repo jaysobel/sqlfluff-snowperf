@@ -72,7 +72,9 @@ def test_readme_pins_this_version():
         r'^version = "(.+)"', (ROOT / "pyproject.toml").read_text(), re.M
     )
     assert version
-    assert f"sqlfluff-snowperf=={version[1]}\n" in (ROOT / "README.md").read_text()
+    readme = (ROOT / "README.md").read_text()
+    pins = re.findall(r"git\+https://github.com/jaysobel/sqlfluff-snowperf(.*)", readme)
+    assert pins == [f"@v{version[1]}"] * 3
 
 
 def test_recommended_rules():

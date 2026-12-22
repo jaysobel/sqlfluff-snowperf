@@ -47,7 +47,9 @@ Jinja variables that are not defined count as true in SQLFluff, so define them i
 
 ## Releasing
 
-Set `version` in `pyproject.toml` and the pinned version in the README's pre-commit example. Once that is on `main`, push a matching tag such as `v0.3.0`. `release.yml` tests, builds and publishes it to PyPI. PyPI also shows the README, so links in it must be absolute.
+Set `version` in `pyproject.toml` and the tag in the README's three install examples. Once that is on `main`, push the matching tag, such as `v0.3.0`, straight away, because the README installs from it.
+
+The package is not on PyPI yet. To publish it, add a trusted publisher on PyPI for `release.yml` with the environment `pypi`, then run that workflow on a tag. PyPI also shows the README, so links in it must be absolute.
 
 ## Snowflake
 
