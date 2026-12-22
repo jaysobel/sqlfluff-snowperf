@@ -41,9 +41,13 @@ A wrong fix is worse than no fix.
 3. Write the rule. Its docstring needs one anti-pattern and one best-practice SQL block, which the tests run. New rules in the existing modules are registered automatically.
 4. Add YAML cases, including similar SQL that must not be reported.
 5. For a default fix, add queries to `benchmarks/verify_fixes.py` and run it.
-6. Update the README table and rule count, the `docs/evidence.md` row, and `FIXES` in `scripts/build_docs.py`. Then run that script.
+6. Update the README table and rule count, the rule lists in `docs/adoption.md`, the `docs/evidence.md` row, and `FIXES` in `scripts/build_docs.py`. Then run that script.
 
 Jinja variables that are not defined count as true in SQLFluff, so define them in template tests.
+
+## Releasing
+
+Set `version` in `pyproject.toml` and the pinned version in the README's pre-commit example. Once that is on `main`, push a matching tag such as `v0.3.0`. `release.yml` tests, builds and publishes it to PyPI. PyPI also shows the README, so links in it must be absolute.
 
 ## Snowflake
 
