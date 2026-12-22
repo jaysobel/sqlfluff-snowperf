@@ -61,3 +61,38 @@ def test_readme_lists_every_rule():
     readme = (ROOT / "README.md").read_text()
     listed = set(re.findall(r"SnowPerf_([A-Z]{2}\d\d)\]", readme))
     assert listed == {r.code.removeprefix("SnowPerf_") for r in RULES}
+
+
+def test_readme_links_work_on_pypi():
+    assert not re.findall(r"\]\((?!https?://)", (ROOT / "README.md").read_text())
+
+
+def test_readme_pins_this_version():
+    version = re.search(
+        r'^version = "(.+)"', (ROOT / "pyproject.toml").read_text(), re.M
+    )
+    assert version
+    readme = (ROOT / "README.md").read_text()
+    pins = re.findall(r"git\+https://github.com/jaysobel/sqlfluff-snowperf(.*)", readme)
+    assert pins == [f"@v{version[1]}"] * 3
+
+
+def test_recommended_rules():
+    """Rules that are at least 10x faster fail the build, and the rest warn."""
+    readme = (ROOT / "README.md").read_text()
+    fast = {
+        code
+        for code, speedup in re.findall(
+            r"^\| \[(\w+)\].*\| (.+?) \| .+? \|$", readme, re.M
+        )
+        if (times := re.search(r"([\d.]+)x", speedup)) and float(times[1]) >= 10
+    }
+    fails = fast - {"SnowPerf_SQ02"}
+    guide = (ROOT / "docs" / "adoption.md").read_text()
+    lists = [
+        re.search(pattern, guide, re.M)
+        for pattern in (r"^warnings = (.+)$", r'--rules (SnowPerf_.+)"$')
+    ]
+    warns, gate = (set(found[1].split(",")) for found in lists if found)
+    assert gate == fails
+    assert warns == {r.code for r in RULES} - fails

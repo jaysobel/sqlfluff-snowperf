@@ -18,12 +18,12 @@ GROUP BY customer_id
 
 It reads only the SQL text, so it needs no Snowflake connection. It works on dbt projects and on plain folders of queries.
 
-There are 43 rules. Each was checked against real Snowflake query plans, and most were timed. Several popular tips made no difference and were left out. [The evidence page](docs/evidence.md) has both lists.
+There are 43 rules. Each was checked against real Snowflake query plans, and most were timed. Several popular tips made no difference and were left out. [The evidence page](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/evidence.md) has both lists.
 
 ## Install
 
 ```shell
-pip install git+https://github.com/jaysobel/sqlfluff-snowperf
+pip install git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
 ```
 
 You need Python 3.10 or later and SQLFluff 3.4 or later. Then lint or fix with only these rules:
@@ -33,7 +33,7 @@ sqlfluff lint models --dialect snowflake --rules snowperf
 sqlfluff fix models --dialect snowflake --rules snowperf
 ```
 
-In a project that already uses SQLFluff, the rules turn on as soon as the package is installed, unless your `.sqlfluff` file has a `rules` list. In that case, add `snowperf` to it. The rules do nothing for other dialects.
+In a project that already uses SQLFluff, the rules turn on as soon as the package is installed, unless your `.sqlfluff` file has a `rules` list. In that case, add `snowperf` to it. New versions can add rules, so keep the version pinned in CI. The rules do nothing for other dialects.
 
 ## Rules
 
@@ -41,49 +41,49 @@ In a project that already uses SQLFluff, the rules turn on as soon as the packag
 
 | Rule | What it catches | Speedup | Fix |
 | --- | --- | --- | --- |
-| [SnowPerf_PR01](docs/rules.md#snowperf_pr01) | `DATEDIFF` on a filtered column | 20x, full scan | Some cases |
-| [SnowPerf_PR02](docs/rules.md#snowperf_pr02) | `TO_CHAR` or `::VARCHAR` on a filtered column | 21x, full scan | Some cases |
-| [SnowPerf_PR03](docs/rules.md#snowperf_pr03) | `UPPER`, `TRIM`, `SPLIT_PART` and similar on a filtered column | Full scan | No |
-| [SnowPerf_PR04](docs/rules.md#snowperf_pr04) | Regular expression for a plain text match | 1.8x | Opt-in |
-| [SnowPerf_PR05](docs/rules.md#snowperf_pr05) | `DATE_FROM_PARTS(YEAR(ts), MONTH(ts), 1)` | 10x, full scan | Some cases |
-| [SnowPerf_PR06](docs/rules.md#snowperf_pr06) | `ARRAY_CONTAINS(col, SPLIT('a,b', ','))` as a filter | 24x, full scan | Opt-in |
-| [SnowPerf_JN01](docs/rules.md#snowperf_jn01) | Outer join on an `OR` of different keys | Over 400x | No |
-| [SnowPerf_JN02](docs/rules.md#snowperf_jn02) | Join with no equality between the tables | Over 150x | No |
-| [SnowPerf_JN03](docs/rules.md#snowperf_jn03) | Join on `a.id IN (b.id, b.old_id)` | Over 230x | Opt-in |
-| [SnowPerf_JN04](docs/rules.md#snowperf_jn04) | Join keys cast to strings | 3.6x | No |
-| [SnowPerf_JN05](docs/rules.md#snowperf_jn05) | Join on `a.x \|\| a.y = b.x \|\| b.y` | 5.9x | Opt-in |
-| [SnowPerf_JN06](docs/rules.md#snowperf_jn06) | Running total by joining a table to itself | 20x | No |
-| [SnowPerf_JN07](docs/rules.md#snowperf_jn07) | Range join for the latest earlier row, instead of `ASOF JOIN` | 5.9x | No |
-| [SnowPerf_AG01](docs/rules.md#snowperf_ag01) | `COUNT(DISTINCT x) > 0` | 3.0x | Yes |
-| [SnowPerf_AG02](docs/rules.md#snowperf_ag02) | `COUNT(DISTINCT x) > 1` | 2.6x | Opt-in |
-| [SnowPerf_AG03](docs/rules.md#snowperf_ag03) | `ARRAY_SIZE(ARRAY_AGG(x))` | 2.4x | Opt-in |
-| [SnowPerf_AG04](docs/rules.md#snowperf_ag04) | Sorted `ARRAY_AGG(...)[0]` | 1.4x | No |
-| [SnowPerf_AG05](docs/rules.md#snowperf_ag05) | `SELECT DISTINCT` over window aggregates | 3.0x | No |
-| [SnowPerf_AG06](docs/rules.md#snowperf_ag06) | Exact `COUNT(DISTINCT x)` (off by default) | 3.3x | No |
-| [SnowPerf_AG07](docs/rules.md#snowperf_ag07) | `MAX(ts::DATE)` instead of `MAX(ts)::DATE` | 149x | Opt-in |
-| [SnowPerf_AG08](docs/rules.md#snowperf_ag08) | Window totals, then `ROW_NUMBER() = 1` | 4.3x | No |
-| [SnowPerf_AG09](docs/rules.md#snowperf_ag09) | `COUNT(DISTINCT a \|\| b)` | 3.5x | Opt-in |
-| [SnowPerf_AG10](docs/rules.md#snowperf_ag10) | `ARRAY_CONTAINS(x, ARRAY_AGG(y))` | 13x | No |
-| [SnowPerf_AG11](docs/rules.md#snowperf_ag11) | `ROW_NUMBER() = 1` keeping only the keys | 3.1x | Some cases |
-| [SnowPerf_AG12](docs/rules.md#snowperf_ag12) | `ROW_NUMBER() = 1` sorted by its own partition keys | 2.2x | No |
-| [SnowPerf_SQ01](docs/rules.md#snowperf_sq01) | `(SELECT COUNT(*) ...) > 0` instead of `EXISTS` | 1.6x | Some cases |
-| [SnowPerf_SQ02](docs/rules.md#snowperf_sq02) | `UNION` where `UNION ALL` may do | 10x | Some cases |
-| [SnowPerf_SQ03](docs/rules.md#snowperf_sq03) | `EXISTS` on an `OR` of different keys | 40x | No |
-| [SnowPerf_SQ04](docs/rules.md#snowperf_sq04) | Several correlated subqueries on one table | 2.1x | No |
-| [SnowPerf_OB01](docs/rules.md#snowperf_ob01) | `ORDER BY` in a CTE or subquery | 8.4x | Some cases |
-| [SnowPerf_OB02](docs/rules.md#snowperf_ob02) | Unpartitioned `ROW_NUMBER() ... = 1` | 3.5x | No |
-| [SnowPerf_OB03](docs/rules.md#snowperf_ob03) | `QUALIFY ts = MAX(ts) OVER ()` | 54x | No |
-| [SnowPerf_OB04](docs/rules.md#snowperf_ob04) | `ORDER BY ts::DATE LIMIT 10` | 1.3x | No |
-| [SnowPerf_OB05](docs/rules.md#snowperf_ob05) | `COUNT(*) OVER ()` with `LIMIT` | 3.7x | No |
-| [SnowPerf_OB06](docs/rules.md#snowperf_ob06) | `ORDER BY` at the end of a view | 11x | Opt-in |
-| [SnowPerf_WN01](docs/rules.md#snowperf_wn01) | Running total with the default window frame | 2.4x | Opt-in |
-| [SnowPerf_EX01](docs/rules.md#snowperf_ex01) | `CURRENT_TIMESTAMP()::DATE` | Allows stored results | Some cases |
-| [SnowPerf_EX02](docs/rules.md#snowperf_ex02) | Recursive CTE that generates a series | 6.5x | No |
-| [SnowPerf_EX03](docs/rules.md#snowperf_ex03) | Runs of single-row `INSERT`s | 13x | No |
-| [SnowPerf_EX04](docs/rules.md#snowperf_ex04) | `SPLIT(x, ',')[0]` | 4.0x | Some cases |
-| [SnowPerf_EX05](docs/rules.md#snowperf_ex05) | `TO_DATE(TO_CHAR(ts, ...))` or `ts::VARCHAR::DATE` | 9.5x | Some cases |
-| [SnowPerf_EX06](docs/rules.md#snowperf_ex06) | `GROUP BY TO_CHAR(ts, 'YYYY-MM')` | 1.6x | No |
-| [SnowPerf_EX07](docs/rules.md#snowperf_ex07) | `REGEXP_REPLACE` and similar with a plain pattern | 2.5x | Some cases |
+| [SnowPerf_PR01](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_pr01) | `DATEDIFF` on a filtered column | 20x, full scan | Some cases |
+| [SnowPerf_PR02](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_pr02) | `TO_CHAR` or `::VARCHAR` on a filtered column | 21x, full scan | Some cases |
+| [SnowPerf_PR03](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_pr03) | `UPPER`, `TRIM`, `SPLIT_PART` and similar on a filtered column | Full scan | No |
+| [SnowPerf_PR04](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_pr04) | Regular expression for a plain text match | 1.8x | Opt-in |
+| [SnowPerf_PR05](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_pr05) | `DATE_FROM_PARTS(YEAR(ts), MONTH(ts), 1)` | 10x, full scan | Some cases |
+| [SnowPerf_PR06](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_pr06) | `ARRAY_CONTAINS(col, SPLIT('a,b', ','))` as a filter | 24x, full scan | Opt-in |
+| [SnowPerf_JN01](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_jn01) | Outer join on an `OR` of different keys | Over 400x | No |
+| [SnowPerf_JN02](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_jn02) | Join with no equality between the tables | Over 150x | No |
+| [SnowPerf_JN03](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_jn03) | Join on `a.id IN (b.id, b.old_id)` | Over 230x | Opt-in |
+| [SnowPerf_JN04](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_jn04) | Join keys cast to strings | 3.6x | No |
+| [SnowPerf_JN05](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_jn05) | Join on `a.x \|\| a.y = b.x \|\| b.y` | 5.9x | Opt-in |
+| [SnowPerf_JN06](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_jn06) | Running total by joining a table to itself | 20x | No |
+| [SnowPerf_JN07](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_jn07) | Range join for the latest earlier row, instead of `ASOF JOIN` | 5.9x | No |
+| [SnowPerf_AG01](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag01) | `COUNT(DISTINCT x) > 0` | 3.0x | Yes |
+| [SnowPerf_AG02](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag02) | `COUNT(DISTINCT x) > 1` | 2.6x | Opt-in |
+| [SnowPerf_AG03](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag03) | `ARRAY_SIZE(ARRAY_AGG(x))` | 2.4x | Opt-in |
+| [SnowPerf_AG04](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag04) | Sorted `ARRAY_AGG(...)[0]` | 1.4x | No |
+| [SnowPerf_AG05](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag05) | `SELECT DISTINCT` over window aggregates | 3.0x | No |
+| [SnowPerf_AG06](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag06) | Exact `COUNT(DISTINCT x)` (off by default) | 3.3x | No |
+| [SnowPerf_AG07](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag07) | `MAX(ts::DATE)` instead of `MAX(ts)::DATE` | 149x | Opt-in |
+| [SnowPerf_AG08](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag08) | Window totals, then `ROW_NUMBER() = 1` | 4.3x | No |
+| [SnowPerf_AG09](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag09) | `COUNT(DISTINCT a \|\| b)` | 3.5x | Opt-in |
+| [SnowPerf_AG10](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag10) | `ARRAY_CONTAINS(x, ARRAY_AGG(y))` | 13x | No |
+| [SnowPerf_AG11](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag11) | `ROW_NUMBER() = 1` keeping only the keys | 3.1x | Some cases |
+| [SnowPerf_AG12](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ag12) | `ROW_NUMBER() = 1` sorted by its own partition keys | 2.2x | No |
+| [SnowPerf_SQ01](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_sq01) | `(SELECT COUNT(*) ...) > 0` instead of `EXISTS` | 1.6x | Some cases |
+| [SnowPerf_SQ02](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_sq02) | `UNION` where `UNION ALL` may do | 10x | Some cases |
+| [SnowPerf_SQ03](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_sq03) | `EXISTS` on an `OR` of different keys | 40x | No |
+| [SnowPerf_SQ04](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_sq04) | Several correlated subqueries on one table | 2.1x | No |
+| [SnowPerf_OB01](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ob01) | `ORDER BY` in a CTE or subquery | 8.4x | Some cases |
+| [SnowPerf_OB02](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ob02) | Unpartitioned `ROW_NUMBER() ... = 1` | 3.5x | No |
+| [SnowPerf_OB03](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ob03) | `QUALIFY ts = MAX(ts) OVER ()` | 54x | No |
+| [SnowPerf_OB04](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ob04) | `ORDER BY ts::DATE LIMIT 10` | 1.3x | No |
+| [SnowPerf_OB05](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ob05) | `COUNT(*) OVER ()` with `LIMIT` | 3.7x | No |
+| [SnowPerf_OB06](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ob06) | `ORDER BY` at the end of a view | 11x | Opt-in |
+| [SnowPerf_WN01](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_wn01) | Running total with the default window frame | 2.4x | Opt-in |
+| [SnowPerf_EX01](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex01) | `CURRENT_TIMESTAMP()::DATE` | Allows stored results | Some cases |
+| [SnowPerf_EX02](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex02) | Recursive CTE that generates a series | 6.5x | No |
+| [SnowPerf_EX03](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex03) | Runs of single-row `INSERT`s | 13x | No |
+| [SnowPerf_EX04](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex04) | `SPLIT(x, ',')[0]` | 4.0x | Some cases |
+| [SnowPerf_EX05](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex05) | `TO_DATE(TO_CHAR(ts, ...))` or `ts::VARCHAR::DATE` | 9.5x | Some cases |
+| [SnowPerf_EX06](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex06) | `GROUP BY TO_CHAR(ts, 'YYYY-MM')` | 1.6x | No |
+| [SnowPerf_EX07](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex07) | `REGEXP_REPLACE` and similar with a plain pattern | 2.5x | Some cases |
 
 ## Are the fixes safe?
 
@@ -127,7 +127,7 @@ Turn a rule off with `exclude_rules = SnowPerf_SQ02`, or for one line with `-- n
 Install SQLFluff's [dbt templater](https://docs.sqlfluff.com/en/stable/configuration/templating/dbt.html) next to your adapter:
 
 ```shell
-pip install sqlfluff-templater-dbt dbt-snowflake git+https://github.com/jaysobel/sqlfluff-snowperf
+pip install sqlfluff-templater-dbt dbt-snowflake git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
 ```
 
 Then put this in `.sqlfluff`, beside `dbt_project.yml`:
@@ -141,16 +141,20 @@ rules = snowperf
 
 **Use a target where your models are already built.** SQLFluff only sees SQL that dbt renders. Code inside `{% if is_incremental() %}` is skipped until the model's table exists in the target, and that is often where the most important filters are.
 
-**The Jinja templater also works, but sees less.** It needs no Snowflake connection and always includes `is_incremental()` blocks. It does not know macros from packages, so models that use them may be partly skipped. Set `load_macros_from_path = macros` under `[sqlfluff:templater:jinja]` for your own macros.
+**The Jinja templater also works, but sees less.** It needs no Snowflake connection and always includes `is_incremental()` blocks. It does not know macros from packages, so models that use them may be partly skipped. It also [renders `var()` as a placeholder](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/adoption.md#what-may-be-missed), which can hide problems. Set `load_macros_from_path = macros` under `[sqlfluff:templater:jinja]` for your own macros.
 
-**Problems inside a macro are not reported.** SQLFluff hides results on code that a macro wrote.
+**Problems inside a macro are not reported.** SQLFluff hides results on code that a macro wrote. You can [lint the compiled SQL](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/adoption.md#what-may-be-missed) to see them.
+
+**Files over 20,000 bytes are skipped.** SQLFluff prints a warning and still passes. Raise `large_file_skip_byte_limit` to include them.
 
 ### Adding it to an existing project
+
+For a large project, start with [the adoption guide](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/adoption.md). It has settings that fail only on the costliest patterns, and a check that ignores problems on lines you did not change.
 
 1. Run `sqlfluff lint models --rules snowperf` and look at the results before fixing anything.
 2. Exclude rules that do not suit your project. `SnowPerf_SQ02` (`UNION`) and `SnowPerf_PR03` (functions in filters) usually report the most.
 3. Run `sqlfluff fix models --rules snowperf` on a branch, read the diff, and build the changed models.
-4. Lint only changed files from then on, with pre-commit:
+4. From then on, [check only changed lines](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/adoption.md#check-only-changed-lines) in CI, or lint changed files with pre-commit:
 
 ```yaml
 - repo: https://github.com/sqlfluff/sqlfluff
@@ -158,7 +162,7 @@ rules = snowperf
   hooks:
     - id: sqlfluff-lint
       additional_dependencies:
-        - git+https://github.com/jaysobel/sqlfluff-snowperf
+        - git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
         - sqlfluff-templater-dbt
         - dbt-snowflake
 ```

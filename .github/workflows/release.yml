@@ -1,0 +1,27 @@
+name: Release
+
+# Publishes a version tag to PyPI: gh workflow run release.yml --ref v0.3.0
+# PyPI must first be told to trust this workflow, with the environment "pypi".
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write # Lets PyPI verify this workflow, so no token is stored.
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Check that the tag matches the version
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - run: uv venv --python 3.12
+      - run: uv pip install -e ".[dev]"
+      - run: .venv/bin/pytest -n auto
+      - run: uv build
+      - run: uv publish --trusted-publishing always
