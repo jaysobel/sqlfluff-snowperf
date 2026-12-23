@@ -27,6 +27,8 @@ FILTERS = {
     "EX05": ("d = to_date(to_char(ts, 'YYYY-MM-DD'))", "d = to_date(ts)"),
     "EX07": ("x = regexp_replace(a, '-', '')", "x = replace(a, '-', '')"),
 }
+# Fixes that are only applied with snowperf_unsafe_fixes.
+UNSAFE = {"EX08": ("lower(a) like '%x%'", "a ilike '%x%'")}
 FILTER_TEMPLATES = [
     "select a from t where @ {% if on %} and b = 1 {% endif %}",
     "select a from t where @\n{% if on %}\n  and b = 1\n{% endif %}\norder by a",
@@ -100,8 +102,8 @@ QUALIFY = "qualify row_number() over (partition by k order by d) = 1"
 
 def cases():
     for template, (name, (old, new)) in itertools.chain(
-        itertools.product(FILTER_TEMPLATES, FILTERS.items()),
-        itertools.product(SELECT_TEMPLATES, SELECTS.items()),
+        itertools.product(FILTER_TEMPLATES, (FILTERS | UNSAFE).items()),
+        itertools.product(SELECT_TEMPLATES, (SELECTS | UNSAFE).items()),
     ):
         yield pytest.param(template, [("@", old, new)], id=f"{name}: {template}")
     for template in ORDERS:
@@ -134,9 +136,11 @@ def variants(template, parts):
 def test_fix_is_whole_or_absent(template, parts, on):
     allowed = variants(template, parts)
     context = {"on": on, "off": False, "t": "db.t", "extra": ""}
+    unsafe = any(old == u for _, old, _ in parts for u, _ in UNSAFE.values())
     config = {
         "core": {"dialect": "snowflake", "rules": "snowperf"},
         "templater": {"jinja": {"context": context}},
+        "rules": {"snowperf_unsafe_fixes": unsafe},
     }
     linter = Linter(config=FluffConfig(config))
     fixed = linter.lint_string(allowed[0] + "\n", fix=True).fix_string()[0]

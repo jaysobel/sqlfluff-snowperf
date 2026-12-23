@@ -14,6 +14,7 @@ from sqlfluff_snowperf.helpers import (
     cased,
     code,
     columns,
+    enclosing_select,
     func_args,
     func_brackets,
     func_name,
@@ -650,3 +651,139 @@ class Rule_SnowPerf_EX07(BaseRule):
             description=f"{name} with a plain pattern runs the regular expression "
             f"engine. Use {use}.",
         )
+
+
+class Rule_SnowPerf_EX08(BaseRule):
+    """Column changed to one case so that ``LIKE`` ignores case.
+
+    ``ILIKE`` compares without changing the text first, and is about 1.4 times as
+    fast. Neither form prunes partitions. ``LIKE ALL`` is not reported, because
+    Snowflake has no ``ILIKE ALL``.
+
+    ``LOWER(x) LIKE '%Error%'`` is reported as a mistake. Text in lower case never
+    contains the ``E``, so the pattern cannot match. It is not fixed, because that
+    would change the results.
+
+    The two forms can differ on a few characters outside ASCII. ``ILIKE '%s%'``
+    matches the old long s (U+017F), which ``LOWER`` leaves alone. ``LOWER`` turns
+    a Turkish dotted capital I into two characters, and ``UPPER`` turns the German
+    sharp s into ``SS``. The rewrite is therefore only applied when
+    ``snowperf_unsafe_fixes`` is on. Patterns with an ``ESCAPE``, a backslash or
+    characters outside ASCII are reported only.
+
+    **Anti-pattern**
+
+    .. code-block:: sql
+
+        SELECT * FROM logs WHERE LOWER(message) LIKE '%timeout%'
+
+    **Best practice**
+
+    .. code-block:: sql
+
+        SELECT * FROM logs WHERE message ILIKE '%timeout%'
+    """
+
+    name = "snowperf.case_insensitive_like"
+    groups = GROUPS
+    config_keywords = ["snowperf_unsafe_fixes"]
+    snowperf_unsafe_fixes: bool
+    crawl_behaviour = SegmentSeekerCrawler({"keyword"})
+    is_fix_compatible = True
+
+    @guard_fixes
+    def _eval(self, context: RuleContext) -> LintResult | None:
+        like = context.segment
+        if context.dialect.name != "snowflake" or like.raw_upper != "LIKE":
+            return None
+        parent = context.parent_stack[-1]
+        segs = code(parent)
+        at = next((n for n, s in enumerate(segs) if s is like), 0)
+        negated = at > 0 and segs[at - 1].raw_upper == "NOT"
+        first = at - 1 - negated
+        function = segs[first] if first >= 0 else None
+        name = func_name(function)
+        if function is None or name not in {"LOWER", "UPPER"}:
+            return None
+        # Skip operands that are only part of an expression.
+        if first and segs[first - 1].raw_upper not in {"AND", "OR", "NOT"}:
+            return None
+        args = func_args(function).args
+        if len(args) != 1 or "COLLATE" in function.raw_upper:
+            return None
+
+        any_of = at + 1 < len(segs) and segs[at + 1].raw_upper == "ANY"
+        last = at + 1 + any_of
+        if last >= len(segs) or (any_of and negated):
+            return None
+        after = segs[last + 1].raw_upper if last + 1 < len(segs) else "AND"
+        if after not in {"AND", "OR", "ESCAPE"}:
+            return None
+        patterns = [[segs[last]]]
+        if any_of:
+            patterns = split_commas(code(segs[last])[1:-1])
+        patterns = [unwrap(p) for p in patterns]
+        if not patterns or not all(
+            len(p) == 1 and p[0].is_type("quoted_literal") for p in patterns
+        ):
+            return None
+
+        values = [string_value(p) for p in patterns]
+        wrong = "[A-Z]" if name == "LOWER" else "[a-z]"
+        for pattern, value in zip(patterns, values, strict=True):
+            if not re.search(wrong, pattern[0].raw):
+                continue
+            # An escape such as \n is not a letter, and a template can vary.
+            if value is None or after == "ESCAPE" or templated(pattern[0]):
+                return None
+            return LintResult(
+                anchor=visible(function),
+                description=f"{name}(...) never matches the pattern {pattern[0].raw}, "
+                f"which is not all {name.lower()} case. Use ILIKE to ignore case.",
+            )
+
+        fixes = None
+        if (
+            self.snowperf_unsafe_fixes
+            and after != "ESCAPE"
+            and all(v is not None and v.isascii() for v in values)
+            and not self._is_reused(context, function)
+        ):
+            parts = args[0]
+            if len(parts) == 1 and parts[0].is_type("expression"):
+                parts = code(parts[0])
+            operand = "".join(s.raw for s in args[0])
+            if any(
+                s.is_type("binary_operator", "comparison_operator", "keyword")
+                for s in parts
+            ):
+                operand = f"({operand})"
+            siblings = list(parent.segments)
+            start = next(n for n, s in enumerate(siblings) if s is function)
+            stop = next(n for n, s in enumerate(siblings) if s is segs[last])
+            rest = "".join(
+                cased(like, "ILIKE") if s is like else s.raw
+                for s in siblings[start + 1 : stop + 1]
+            )
+            fixes = replace_run(context, parent, function, segs[last], operand + rest)
+        return LintResult(
+            anchor=visible(function),
+            fixes=fixes,
+            description=f"{name}(...) with LIKE changes the case of every row first. "
+            "Use ILIKE on the value itself.",
+        )
+
+    @staticmethod
+    def _is_reused(context: RuleContext, function: BaseSegment) -> bool:
+        """Does the query need this exact call, because it groups or sorts by it?"""
+        select = enclosing_select(context.parent_stack)
+        if select is None:
+            return False
+        inside = context.parent_stack[context.parent_stack.index(select) + 1 :]
+        if any(p.is_type("where_clause", "from_clause") for p in inside):
+            return False
+        if any(p.is_type("orderby_clause") for p in inside):
+            return True
+        group = select.get_child("groupby_clause")
+        keys = split_commas(code(group)[2:]) if group else []
+        return text([function]) in {text(unwrap(k)) for k in keys}

@@ -11,7 +11,7 @@ Put this in `.sqlfluff`. Every rule is reported, but only some make `sqlfluff li
 dialect = snowflake
 rules = snowperf
 # Reported, but do not fail the run. Only rule codes work here, not groups.
-warnings = SnowPerf_PR03,SnowPerf_PR04,SnowPerf_JN04,SnowPerf_JN05,SnowPerf_JN07,SnowPerf_AG01,SnowPerf_AG02,SnowPerf_AG03,SnowPerf_AG04,SnowPerf_AG05,SnowPerf_AG06,SnowPerf_AG08,SnowPerf_AG09,SnowPerf_AG11,SnowPerf_AG12,SnowPerf_SQ01,SnowPerf_SQ02,SnowPerf_SQ04,SnowPerf_OB01,SnowPerf_OB02,SnowPerf_OB04,SnowPerf_OB05,SnowPerf_WN01,SnowPerf_EX01,SnowPerf_EX02,SnowPerf_EX04,SnowPerf_EX05,SnowPerf_EX06,SnowPerf_EX07
+warnings = SnowPerf_PR03,SnowPerf_PR04,SnowPerf_JN04,SnowPerf_JN05,SnowPerf_JN07,SnowPerf_AG01,SnowPerf_AG02,SnowPerf_AG03,SnowPerf_AG04,SnowPerf_AG05,SnowPerf_AG06,SnowPerf_AG08,SnowPerf_AG09,SnowPerf_AG11,SnowPerf_AG12,SnowPerf_SQ01,SnowPerf_SQ02,SnowPerf_SQ04,SnowPerf_OB01,SnowPerf_OB02,SnowPerf_OB04,SnowPerf_OB05,SnowPerf_WN01,SnowPerf_EX01,SnowPerf_EX02,SnowPerf_EX04,SnowPerf_EX05,SnowPerf_EX06,SnowPerf_EX07,SnowPerf_EX08
 # SQLFluff skips files over 20,000 bytes unless this is raised.
 large_file_skip_byte_limit = 200000
 # Fail if a file is still too large. Needs SQLFluff 4.2 or later.

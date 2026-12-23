@@ -1291,3 +1291,36 @@ SELECT REGEXP_REPLACE(phone, '-', '') AS phone FROM users
 ```sql
 SELECT REPLACE(phone, '-', '') AS phone FROM users
 ```
+
+### SnowPerf_EX08
+
+Name: `snowperf.case_insensitive_like`. Automatic fix: opt-in.
+
+Column changed to one case so that `LIKE` ignores case.
+
+`ILIKE` compares without changing the text first, and is about 1.4 times as
+fast. Neither form prunes partitions. `LIKE ALL` is not reported, because
+Snowflake has no `ILIKE ALL`.
+
+`LOWER(x) LIKE '%Error%'` is reported as a mistake. Text in lower case never
+contains the `E`, so the pattern cannot match. It is not fixed, because that
+would change the results.
+
+The two forms can differ on a few characters outside ASCII. `ILIKE '%s%'`
+matches the old long s (U+017F), which `LOWER` leaves alone. `LOWER` turns
+a Turkish dotted capital I into two characters, and `UPPER` turns the German
+sharp s into `SS`. The rewrite is therefore only applied when
+`snowperf_unsafe_fixes` is on. Patterns with an `ESCAPE`, a backslash or
+characters outside ASCII are reported only.
+
+**Anti-pattern**
+
+```sql
+SELECT * FROM logs WHERE LOWER(message) LIKE '%timeout%'
+```
+
+**Best practice**
+
+```sql
+SELECT * FROM logs WHERE message ILIKE '%timeout%'
+```

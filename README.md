@@ -18,12 +18,12 @@ GROUP BY customer_id
 
 It reads only the SQL text, so it needs no Snowflake connection. It works on dbt projects and on plain folders of queries.
 
-There are 43 rules. Each was checked against real Snowflake query plans, and most were timed. Several popular tips made no difference and were left out. [The evidence page](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/evidence.md) has both lists.
+There are 44 rules. Each was checked against real Snowflake query plans, and most were timed. Several popular tips made no difference and were left out. [The evidence page](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/evidence.md) has both lists.
 
 ## Install
 
 ```shell
-pip install git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
+pip install git+https://github.com/jaysobel/sqlfluff-snowperf@v0.4.0
 ```
 
 You need Python 3.10 or later and SQLFluff 3.4 or later. Then lint or fix with only these rules:
@@ -84,6 +84,7 @@ In a project that already uses SQLFluff, the rules turn on as soon as the packag
 | [SnowPerf_EX05](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex05) | `TO_DATE(TO_CHAR(ts, ...))` or `ts::VARCHAR::DATE` | 9.5x | Some cases |
 | [SnowPerf_EX06](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex06) | `GROUP BY TO_CHAR(ts, 'YYYY-MM')` | 1.6x | No |
 | [SnowPerf_EX07](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex07) | `REGEXP_REPLACE` and similar with a plain pattern | 2.5x | Some cases |
+| [SnowPerf_EX08](https://github.com/jaysobel/sqlfluff-snowperf/blob/main/docs/rules.md#snowperf_ex08) | `LOWER(x) LIKE '%word%'` | 1.4x | Opt-in |
 
 ## Are the fixes safe?
 
@@ -127,7 +128,7 @@ Turn a rule off with `exclude_rules = SnowPerf_SQ02`, or for one line with `-- n
 Install SQLFluff's [dbt templater](https://docs.sqlfluff.com/en/stable/configuration/templating/dbt.html) next to your adapter:
 
 ```shell
-pip install sqlfluff-templater-dbt dbt-snowflake git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
+pip install sqlfluff-templater-dbt dbt-snowflake git+https://github.com/jaysobel/sqlfluff-snowperf@v0.4.0
 ```
 
 Then put this in `.sqlfluff`, beside `dbt_project.yml`:
@@ -162,7 +163,7 @@ For a large project, start with [the adoption guide](https://github.com/jaysobel
   hooks:
     - id: sqlfluff-lint
       additional_dependencies:
-        - git+https://github.com/jaysobel/sqlfluff-snowperf@v0.3.0
+        - git+https://github.com/jaysobel/sqlfluff-snowperf@v0.4.0
         - sqlfluff-templater-dbt
         - dbt-snowflake
 ```

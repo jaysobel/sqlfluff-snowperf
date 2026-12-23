@@ -60,6 +60,11 @@ Times are the median of three runs, after one discarded warm-up. Raw numbers are
 | `REGEXP_REPLACE` and `REPLACE` | EX07 | 781 ms | 316 ms | 2.5x |
 | `REGEXP_SUBSTR` and `SPLIT_PART` | EX07 | 839 ms | 200 ms | 4.2x |
 | `REGEXP_COUNT` and `LENGTH` | EX07 | 520 ms | 337 ms | 1.5x |
+| `LOWER(x) LIKE` and `ILIKE`, on emails | EX08 | 428 ms | 305 ms | 1.4x |
+| `LOWER(x) LIKE` and `ILIKE`, on longer comments | EX08 | 1.2 s | 841 ms | 1.4x |
+| `LOWER(x) LIKE ANY` and `ILIKE ANY` | EX08 | 1.2 s | 848 ms | 1.4x |
+
+The EX08 pairs are the median of seven runs. Other patterns ranged from 1.1x, for a word that no comment contains, to 1.7x for a prefix. Every Unicode character was also compared with every printable ASCII character as a pattern, apart from the wildcards and the backslash. `LOWER(x) LIKE` and `ILIKE` differed on two characters, `İ` and `ſ`. `UPPER(x) LIKE` differed on more, such as `ß`.
 
 Single-row inserts (EX03) were timed once: ten separate inserts took 5.38 s, and one insert of ten rows took 0.41 s.
 
