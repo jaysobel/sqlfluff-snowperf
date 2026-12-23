@@ -442,4 +442,39 @@ CASES = [
         "select sum(amount) from (select * from events order by user_id)",
         "select sum(amount) from (select * from events)",
     ),
+    (
+        "lower_like_contains",
+        "select count(*) from events where lower(email) like '%user123%'",
+        "select count(*) from events where email ilike '%user123%'",
+    ),
+    (
+        "lower_like_prefix",
+        "select count(*) from events where lower(email) like 'user123%'",
+        "select count(*) from events where email ilike 'user123%'",
+    ),
+    (
+        "lower_like_suffix",
+        "select count(*) from events where lower(email) like '%99@example.com'",
+        "select count(*) from events where email ilike '%99@example.com'",
+    ),
+    (
+        "upper_like_contains",
+        "select count(*) from events where upper(email) like '%USER123%'",
+        "select count(*) from events where email ilike '%user123%'",
+    ),
+    (
+        "lower_like_text",
+        f"select count(*) from {T}.orders where lower(o_comment) like '%special%requests%'",
+        f"select count(*) from {T}.orders where o_comment ilike '%special%requests%'",
+    ),
+    (
+        "lower_like_text_miss",
+        f"select count(*) from {T}.orders where lower(o_comment) like '%zebra%'",
+        f"select count(*) from {T}.orders where o_comment ilike '%zebra%'",
+    ),
+    (
+        "lower_like_any",
+        f"select count(*) from {T}.orders where lower(o_comment) like any ('%special%requests%', '%pending%deposits%')",
+        f"select count(*) from {T}.orders where o_comment ilike any ('%special%requests%', '%pending%deposits%')",
+    ),
 ]

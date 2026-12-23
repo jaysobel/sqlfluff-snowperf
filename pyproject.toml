@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sqlfluff-snowperf"
-version = "0.3.0"
+version = "0.4.0"
 description = "SQLFluff rules that catch, and often fix, slow Snowflake SQL. Every rule is backed by a measured query plan or timing."
 readme = "README.md"
 license = "MIT"

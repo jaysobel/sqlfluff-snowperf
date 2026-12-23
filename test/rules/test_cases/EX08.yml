@@ -1,0 +1,174 @@
+rule: SnowPerf_EX08
+
+test_report_only_by_default:
+  fail_str: |
+    select a from t where lower(k) like '%foo%'
+
+test_unsafe_fix:
+  fail_str: |
+    select a from t where lower(k) like '%foo%' and b = 1
+  fix_str: |
+    select a from t where k ilike '%foo%' and b = 1
+  configs: &unsafe
+    rules:
+      snowperf_unsafe_fixes: true
+
+test_unsafe_fix_upper:
+  fail_str: |
+    SELECT UPPER(t.k) LIKE 'FOO%' AS x FROM t
+  fix_str: |
+    SELECT t.k ILIKE 'FOO%' AS x FROM t
+  configs: *unsafe
+
+test_unsafe_fix_not:
+  fail_str: |
+    select a from t where lower(k) not like '%foo%' or not lower(j) like '%1%'
+  fix_str: |
+    select a from t where k not ilike '%foo%' or not j ilike '%1%'
+  configs: *unsafe
+
+test_unsafe_fix_any:
+  fail_str: |
+    select a from t where lower(k) like any (
+        '%foo%',
+        'bar%'
+    )
+  fix_str: |
+    select a from t where k ilike any (
+        '%foo%',
+        'bar%'
+    )
+  configs: *unsafe
+
+test_unsafe_fix_expression:
+  fail_str: |
+    select a from t where lower(k || j) like '%foo%' and lower(trim(k)) like 'x%'
+  fix_str: |
+    select a from t where (k || j) ilike '%foo%' and trim(k) ilike 'x%'
+  configs: *unsafe
+
+test_unsafe_fix_json:
+  fail_str: |
+    select a from t where lower(v:b.c::varchar) like '%foo%'
+  fix_str: |
+    select a from t where v:b.c::varchar ilike '%foo%'
+  configs: *unsafe
+
+test_unsafe_fix_in_aggregate:
+  fail_str: |
+    select a, count_if(lower(k) like '%foo%') as n from t group by a
+  fix_str: |
+    select a, count_if(k ilike '%foo%') as n from t group by a
+  configs: *unsafe
+
+test_unsafe_fix_join:
+  fail_str: |
+    select a from t join u on t.a = u.a and lower(u.k) like '%foo%'
+  fix_str: |
+    select a from t join u on t.a = u.a and u.k ilike '%foo%'
+  configs: *unsafe
+
+test_unsafe_fix_filter_of_grouped_query:
+  fail_str: |
+    select lower(k) as k, count(*) as n from t where lower(k) like '%foo%' group by lower(k)
+  fix_str: |
+    select lower(k) as k, count(*) as n from t where k ilike '%foo%' group by lower(k)
+  configs: *unsafe
+
+# The violations stay after fixing, because there is no fix.
+test_no_fix_grouped_by_the_call:
+  fail_str: |
+    select lower(k) like '%foo%' as x, count(*) as n from t group by lower(k)
+  configs: *unsafe
+
+test_no_fix_having:
+  fail_str: |
+    select lower(k), count(*) as n from t group by lower(k) having lower(k) like '%foo%'
+  configs: *unsafe
+
+test_no_fix_order_by:
+  fail_str: |
+    select distinct lower(k) from t order by lower(k) like '%foo%'
+  configs: *unsafe
+
+test_no_fix_escape:
+  fail_str: |
+    select a from t where lower(k) like '%50!%%' escape '!'
+  configs: *unsafe
+
+test_no_fix_backslash:
+  fail_str: |
+    select a from t where lower(k) like '%a\\_b%'
+  configs: *unsafe
+
+test_no_fix_accent:
+  fail_str: |
+    select a from t where lower(k) like '%café%'
+  configs: *unsafe
+
+test_no_fix_comment:
+  fail_str: |
+    select a from t where lower(k) /* why */ like '%foo%'
+  configs: *unsafe
+
+test_no_fix_templated_pattern:
+  fail_str: |
+    select a from t where lower(k) like '%{{ word }}%'
+  configs:
+    rules:
+      snowperf_unsafe_fixes: true
+    templater:
+      jinja:
+        context:
+          word: foo
+
+test_never_matches:
+  fail_str: |
+    select a from t where lower(k) like '%Foo%'
+  configs: *unsafe
+
+test_never_matches_upper:
+  fail_str: |
+    select a from t where upper(k) like 'Foo%'
+  configs: *unsafe
+
+test_never_matches_any:
+  fail_str: |
+    select a from t where lower(k) like any ('%foo%', '%Bar%')
+  configs: *unsafe
+
+test_pass_plain:
+  pass_str: |
+    select a from t where k like '%Foo%' and k ilike '%Foo%' and lower(k) = 'foo'
+
+test_pass_like_all:
+  pass_str: |
+    select a from t where lower(k) like all ('%foo%', '%bar%')
+
+test_pass_not_a_literal:
+  pass_str: |
+    select a from t where lower(k) like '%' || j and lower(k) like lower(j) and lower(k) like any ('%foo%', j)
+
+test_pass_part_of_expression:
+  pass_str: |
+    select a from t where 'x' || lower(k) like '%foo%'
+
+test_pass_collation:
+  pass_str: |
+    select a from t where lower(collate(k, 'tr')) like '%foo%'
+
+test_pass_templated_case:
+  pass_str: |
+    select a from t where lower(k) like '%{{ word }}%'
+  configs:
+    templater:
+      jinja:
+        context:
+          word: Foo
+
+test_pass_other_dialect:
+  pass_str: |
+    select a from t where lower(k) like '%foo%'
+  configs:
+    core:
+      dialect: postgres
